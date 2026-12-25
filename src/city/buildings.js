@@ -8,7 +8,7 @@
 // b.style (index into STYLES), b.roof ('flat'), b.roofY (walkable roof level), setStain(b, metres).
 // Events: 'damage', 'collapse', 'repair', 'height', 'power'.
 import * as THREE from 'three/webgpu';
-import { texture, uv, attribute, vec2, vec3, float, mix, floor, hash, step, smoothstep, positionLocal, normalView, positionViewDirection, dot, pow, abs } from 'three/tsl';
+import { texture, uv, attribute, vec2, vec3, float, mix, floor, hash, step, smoothstep, positionLocal, normalView, positionViewDirection, dot, pow, abs, max } from 'three/tsl';
 import earcut from 'earcut';
 import { pbr, canvasTexture } from './lib/textures.js';
 import { weatherDim, wuvLocal } from './lib/surface.js';
@@ -180,10 +180,11 @@ export class Buildings {
     };
     const CIVIC = new Set(['school', 'college', 'university', 'hospital', 'place_of_worship', 'town_hall', 'police', 'fire_station', 'library']);
 
-    // geometry buckets: one per facade style, plus the shop band; parapets and roofs separately
+    // geometry buckets: one per facade style, plus the shop band; parapets, 3D pitched/domed roof caps, and flat roofs
     const mk = () => ({ p: [], n: [], uv: [], c: [], seed: [], fx: [], i: [] });
     const W = [...STYLES.map(mk), mk()];
     const par = { p: [], n: [], c: [], i: [] };
+    const cap = { p: [], n: [], c: [], i: [] };
     const rp = [], ruv = [], rc = [], rm = [], ravg = [], rdm = [], ri = [];
     const col = [0, 0, 0], tmpC = new THREE.Color();
 
@@ -221,14 +222,16 @@ export class Buildings {
       else if (a > 500 && shops > 1) { kind = 'commercial'; style = r2 < 0.3 ? 3 : 2; }
       else if (floors <= 2) { kind = 'house'; style = r2 < 0.5 ? 4 : 0; }
       else { kind = 'apartment'; style = r2 < 0.16 ? 1 : r2 < 0.3 ? 4 : 0; }
-      const hasShop = kind !== 'shed' && kind !== 'civic' && floors >= 2 && (shops > 0 || (kind === 'commercial') || r3 < 0.18);
+      const minH = src.minHeight > 0 && src.minHeight < h - 1 ? src.minHeight : 0;
+      const hasShop = minH === 0 && kind !== 'shed' && kind !== 'civic' && floors >= 2 && (shops > 0 || (kind === 'commercial') || r3 < 0.18);
 
       let base = Infinity;
       for (let i = 0; i < n; i++) base = Math.min(base, city.heightAt(ring[i * 2], ring[i * 2 + 1]));
       base -= 0.4;
+      const partBase = minH > 0 ? base + 0.4 + minH : base;
       const top = base + 0.4 + h;
 
-      // ---- colours: roof tone from the photo (bright samples, so shadows don't win), walls painted ----
+      // ---- colours: preserve real OSM colour and real satellite chroma ----
       const samples = [];
       for (let k = 0; k < 5; k++) {
         const i = (k * Math.max(1, Math.floor(n / 4))) % n;
@@ -238,12 +241,16 @@ export class Buildings {
       }
       samples.sort((p, q) => q[3] - p[3]);
       const avg = new THREE.Color().setRGB((samples[0][0] + samples[1][0] + samples[2][0]) / 3, (samples[0][1] + samples[1][1] + samples[2][1]) / 3, (samples[0][2] + samples[1][2] + samples[2][2]) / 3, THREE.SRGBColorSpace);
-      avg.lerp(tmpC.setRGB(0.5, 0.49, 0.47), 0.4);         // roofs are mostly weathered concrete
-      const wall = style === 1 ? new THREE.Color(BRICK[(r3 * BRICK.length) | 0])
-        : style === 5 ? avg.clone().lerp(tmpC.set(0x9aa0a3), 0.5)
-          : style === 3 ? new THREE.Color(0.86, 0.92, 0.98)
-            : palette[(r3 * palette.length) | 0].clone().lerp(avg, 0.22);
-      wall.offsetHSL(0, 0, (r1 - 0.5) * 0.06);
+      avg.lerp(tmpC.setRGB(0.5, 0.49, 0.47), 0.16);         // keep real satellite rooftop color (red/blue tin, terracotta, white concrete)
+      let wall = null;
+      if (src.colour) { try { wall = new THREE.Color(src.colour); } catch { wall = null; } }
+      if (!wall) {
+        wall = style === 1 ? new THREE.Color(BRICK[(r3 * BRICK.length) | 0]).lerp(avg, 0.25)
+          : style === 5 ? avg.clone().lerp(tmpC.set(0x9aa0a3), 0.35)
+            : style === 3 ? new THREE.Color(0.84, 0.91, 0.98)
+              : palette[(r3 * palette.length) | 0].clone().lerp(avg, 0.48);
+        wall.offsetHSL(0, 0, (r1 - 0.5) * 0.05);
+      }
 
       const b = {
         id: this.list.length, ring, holes: src.holes, cx: src.cx, cz: src.cz, area: a,
@@ -266,8 +273,8 @@ export class Buildings {
         for (let k = 0; k < 4; k++) { B.c.push(c.r, c.g, c.b); if (B.seed) { B.seed.push(r1); B.fx.push(0, -1e4); } }
         if (flip) B.i.push(s, s + 2, s + 1, s, s + 3, s + 2); else B.i.push(s, s + 1, s + 2, s, s + 2, s + 3);
       };
-      const y0w = hasShop ? base + 0.4 + SHOP_H : base;           // where the upper facade starts
-      const vBase = hasShop ? base + 0.4 + SHOP_H : base + 0.4;   // floor lines start here
+      const y0w = hasShop ? base + 0.4 + SHOP_H : partBase;       // where the upper facade starts
+      const vBase = hasShop ? base + 0.4 + SHOP_H : partBase + 0.4;   // floor lines start here
       const parC = wall.clone().multiplyScalar(0.9);
       const addWalls = (rg, isHole) => {
         const m = rg.length / 2;
@@ -315,6 +322,52 @@ export class Buildings {
       }
       b.rCount = rp.length / 3 - b.rStart;
 
+      // ---- 3D architectural roof caps (domes on places of worship, pitched hipped roofs on sheds/houses) ----
+      if (!src.holes.length && minH === 0) {
+        const bw = b.maxX - b.minX, bd = b.maxZ - b.minZ;
+        if (civic?.cls === 'place_of_worship' && bw > 6 && bd > 6) {
+          // Architectural hemisphere dome centered on the roof
+          const rad = Math.min(bw, bd) * 0.34, segs = 12, rings = 5;
+          const dc = avg.clone().lerp(tmpC.setHex(0xd8e2dc), 0.45);
+          const s0 = cap.p.length / 3;
+          for (let j = 0; j <= rings; j++) {
+            const phi = (j / rings) * (Math.PI * 0.5);
+            const yr = top + Math.sin(phi) * rad * 0.95, rr = Math.cos(phi) * rad;
+            for (let i = 0; i <= segs; i++) {
+              const th = (i / segs) * Math.PI * 2;
+              const nx = Math.cos(th) * Math.cos(phi), ny = Math.sin(phi), nz = Math.sin(th) * Math.cos(phi);
+              cap.p.push(b.cx + Math.cos(th) * rr, yr, b.cz + Math.sin(th) * rr);
+              cap.n.push(nx, ny, nz);
+              cap.c.push(dc.r, dc.g, dc.b);
+            }
+          }
+          for (let j = 0; j < rings; j++) for (let i = 0; i < segs; i++) {
+            const a0 = s0 + j * (segs + 1) + i, a1 = a0 + 1, b0 = a0 + segs + 1, b1 = b0 + 1;
+            cap.i.push(a0, b0, a1, a1, b0, b1);
+          }
+          b.roof = 'dome';
+        } else if ((kind === 'shed' || (kind === 'house' && !southAsia && r2 < 0.65)) && n <= 8 && bw < 22 && bd < 22) {
+          // Pitched hipped roof rising to a central ridge/apex in the building's real satellite roof tone
+          const pitchH = Math.min(3.2, Math.min(bw, bd) * 0.24);
+          const rcCol = avg.clone().multiplyScalar(1.05);
+          for (let i = 0; i < n; i++) {
+            const j = (i + 1) % n;
+            const ax = ring[i * 2], az = ring[i * 2 + 1], bx = ring[j * 2], bz = ring[j * 2 + 1];
+            const ux = bx - ax, uz = bz - az, vx = b.cx - ax, vy = pitchH, vz = b.cz - az;
+            let nx = -uz * vy, ny = uz * vx - ux * vz, nz = ux * vy;
+            if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+            const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+            const s0 = cap.p.length / 3;
+            cap.p.push(ax, top, az, bx, top, bz, b.cx, top + pitchH, b.cz);
+            cap.n.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+            cap.c.push(rcCol.r, rcCol.g, rcCol.b, rcCol.r, rcCol.g, rcCol.b, rcCol.r, rcCol.g, rcCol.b);
+            const cross = (bx - ax) * (b.cz - az) - (bz - az) * (b.cx - ax);
+            if (cross < 0) cap.i.push(s0, s0 + 1, s0 + 2); else cap.i.push(s0, s0 + 2, s0 + 1);
+          }
+          b.roof = 'pitched';
+        }
+      }
+
       if (top > this.maxTop) this.maxTop = top;
       this.list.push(b);
       for (let gx = Math.floor(b.minX / CELL); gx <= Math.floor(b.maxX / CELL); gx++) for (let gz = Math.floor(b.minZ / CELL); gz <= Math.floor(b.maxZ / CELL); gz++) {
@@ -349,24 +402,28 @@ export class Buildings {
       const st = shop ? { scan: 'painted_metal_shutter', rep: 1.6, gain: 1.25, shine: 0.6 } : STYLES[k];
       const t = shop ? drawShop(S) : drawFacade(S, st.draw);
       this.tex.push(t.map, t.mask);
-      const scan = pbr(st.scan, { normal: tier !== 'low' });
+      const scan = pbr(st.scan, { normal: tier !== 'low', arm: tier !== 'low' });
 
       const mat = new THREE.MeshPhongNodeMaterial();
       const fx = attribute('fx', 'vec2'), seed = attribute('seed', 'float');
       const dmg = fx.x;
       const glass = texture(t.mask, uv()).r.mul(dmg.oneMinus());
-      const grain = texture(scan.map, uv().mul(st.rep)).rgb.mul(st.gain);
+      const scanUV = uv().mul(st.rep);
+      const grain = texture(scan.map, scanUV).rgb.mul(st.gain);
+      const arm = scan.armMap ? texture(scan.armMap, scanUV) : null;
       let alb = texture(t.map, uv()).rgb.mul(grain).mul(attribute('color', 'vec3'));
+      if (arm) alb = alb.mul(arm.r.mul(0.45).add(0.55));
       // storm damage: plaster gone, brick showing, soot; flood: a muddy tide line
       alb = mix(alb, texture(dmgScan.map, uv().mul(1.3)).rgb.mul(0.8), dmg.mul(0.85));
       const stain = smoothstep(fx.y.sub(0.5), fx.y, positionLocal.y).oneMinus();
       alb = mix(alb, alb.mul(vec3(0.5, 0.42, 0.32)), stain.mul(0.75));
-      // Fresnel sky reflection on glass + crisp wall micro-relief
+      // Fresnel sky reflection on glass + crisp wall micro-relief + PBR roughness/metalness
       const fres = pow(abs(dot(normalView, positionViewDirection)).oneMinus().clamp(0, 1), float(2.4));
       const skyRefl = city.uSky.mul(float(0.65).add(fres.mul(0.95)));
       mat.colorNode = mix(alb, skyRefl, glass.mul(float(0.32).add(fres.mul(0.52)))).mul(weatherDim(city, wuvLocal(city), 0.14));
-      mat.specularNode = vec3(glass.mul(st.shine * 1.45).add(0.035));
-      mat.shininessNode = mix(float(20.0), float(140.0), glass);
+      const wallSpec = arm ? arm.g.oneMinus().mul(0.18).add(arm.b.mul(0.35)).add(0.03) : float(0.035);
+      mat.specularNode = vec3(glass.mul(st.shine * 1.45).add(wallSpec));
+      mat.shininessNode = mix(arm ? arm.g.oneMinus().mul(42.0).add(14.0) : float(20.0), float(140.0), glass);
       if (scan.normalMap) {
         mat.normalMap = scan.normalMap;
         mat.normalScale = new THREE.Vector2(1.2, 1.2);
@@ -395,6 +452,22 @@ export class Buildings {
       city.group.add(this.parapets);
     }
 
+    if (cap.p.length) {
+      const cg = new THREE.BufferGeometry();
+      cg.setAttribute('position', new THREE.Float32BufferAttribute(cap.p, 3));
+      cg.setAttribute('normal', new THREE.Float32BufferAttribute(cap.n, 3));
+      cg.setAttribute('color', new THREE.Float32BufferAttribute(cap.c, 3));
+      cg.setIndex(cap.i);
+      const cmat = new THREE.MeshPhongNodeMaterial({ vertexColors: true, side: THREE.DoubleSide });
+      cmat.specularNode = vec3(0.12);
+      cmat.shininessNode = float(28.0);
+      this.roofCaps = new THREE.Mesh(cg, cmat);
+      this.roofCaps.castShadow = true;
+      this.roofCaps.receiveShadow = true;
+      this.roofCaps.frustumCulled = false;
+      city.group.add(this.roofCaps);
+    }
+
     const rg = new THREE.BufferGeometry();
     rg.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3));
     rg.setAttribute('uv', new THREE.Float32BufferAttribute(ruv, 2));
@@ -407,18 +480,31 @@ export class Buildings {
     for (let i = 1; i < nrm.length; i += 3) nrm[i] = 1;
     rg.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
     const rmat = new THREE.MeshPhongNodeMaterial();
-    // Far away a roof wears the real satellite photo. Up close that photo is a blur taken at an
-    // angle, so it gives way to a concrete slab in the roof's own average tone.
-    const slab = pbr('dirty_concrete', { normal: false }), rubble = pbr('rubble', { normal: false });
-    const near = smoothstep(float(260.0), float(650.0), positionLocal.sub(city.uCam).length()).oneMinus();
+    // Preserve the REAL satellite roof photo (including ultra-sharp zoom-19 patchTex when available)
+    // and layer concrete micro-grain + PBR ARM ambient occlusion onto it instead of erasing it!
+    const slab = pbr('dirty_concrete', { normal: false, arm: tier !== 'low' }), rubble = pbr('rubble', { normal: false });
+    const camD = positionLocal.sub(city.uCam).length();
+    const near = smoothstep(float(220.0), float(580.0), camD).oneMinus();
     const xz = positionLocal.xz;
-    const synth = attribute('avg', 'vec3').mul(texture(slab.map, xz.div(3.4)).rgb.mul(2.5)).mul(texture(slab.map, xz.div(23.0)).g.mul(0.5).add(0.75));
-    let roofC = mix(texture(city.photoTex, uv()).rgb, synth, near);
+    let photoRoof = texture(city.photoTex, uv()).rgb;
+    if (city.groundSys?.patchTex && city.groundSys?.uPatch) {
+      const puv = xz.sub(city.groundSys.uPatch.xy).div(city.groundSys.uPatch.z).add(0.5);
+      const rim = max(abs(puv.x.sub(0.5)), abs(puv.y.sub(0.5)));
+      const sharp = texture(city.groundSys.patchTex, vec2(puv.x, puv.y.oneMinus())).rgb;
+      const sharpW = smoothstep(0.42, 0.5, rim).oneMinus().mul(smoothstep(700.0, 1200.0, camD).oneMinus()).mul(city.groundSys.uPatchOn);
+      photoRoof = mix(photoRoof, sharp, sharpW);
+    }
+    const slabDetail = texture(slab.map, xz.div(3.2)).rgb.mul(2.1).clamp(0.55, 1.45);
+    const slabArm = slab.armMap ? texture(slab.armMap, xz.div(3.2)) : null;
+    const synth = attribute('avg', 'vec3').mul(slabDetail);
+    let roofC = photoRoof.mul(mix(vec3(1.0), slabDetail, near.mul(0.55)));
+    roofC = mix(roofC, synth, near.mul(0.22));
+    if (slabArm) roofC = roofC.mul(mix(float(1.0), slabArm.r.mul(0.45).add(0.55), near));
     roofC = mix(roofC, vec3(1.0), attribute('mixv', 'float')).mul(attribute('color', 'vec3'));
     roofC = mix(roofC, texture(rubble.map, xz.div(4.5)).rgb.mul(1.25), attribute('rdmg', 'float'));
     rmat.colorNode = roofC.mul(weatherDim(city, vec2(uv().x, uv().y.oneMinus()), 0.22));
-    rmat.specularNode = vec3(0.06);
-    rmat.shininessNode = float(18.0);
+    rmat.specularNode = slabArm ? vec3(slabArm.g.oneMinus().mul(0.14).add(0.04)) : vec3(0.06);
+    rmat.shininessNode = float(22.0);
     this.roofs = new THREE.Mesh(rg, rmat);
     this.roofs.castShadow = true;
     this.roofs.receiveShadow = true;

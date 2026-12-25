@@ -69,8 +69,17 @@ export function initUI(app) {
     class: 'chip', title: 'Free orbit mode (left-drag rotates & tilts)',
     onclick: () => { controls.orbitMode = !controls.orbitMode; orbitBtn.classList.toggle('on', controls.orbitMode); },
   }, 'Orbit');
+  const fullResBtn = h('button', {
+    class: 'chip' + (!app.autoRes ? ' on' : ''),
+    title: 'Lock 100% native resolution (disables dynamic resolution downscaling)',
+    onclick: () => {
+      const next = app.autoRes;
+      app.setFullRes?.(next);
+      fullResBtn.classList.toggle('on', !app.autoRes);
+    },
+  }, '100% Res');
   const helpBtn = h('button', { class: 'icon-btn', title: 'Help & quick start (?)', onclick: () => app.toggleHelp?.() }, icon('info', 17));
-  root.appendChild(h('div', { class: 'top-right panel' }, layerBtns, h('span', { class: 'sep' }), orbitBtn, levelSel, qualitySel, helpBtn));
+  root.appendChild(h('div', { class: 'top-right panel' }, layerBtns, h('span', { class: 'sep' }), orbitBtn, fullResBtn, levelSel, qualitySel, helpBtn));
 
   // ---------------------------------------------------------------- right: inspector
   const insp = h('div', { class: 'inspector panel', style: { display: 'none' } });

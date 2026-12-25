@@ -439,6 +439,7 @@ export function setupPhotogrammetry(app) {
     for (const m of city.buildings.wallMeshes || []) if (m) m.visible = !hide;
     if (city.buildings.roofs) city.buildings.roofs.visible = !hide;
     if (city.buildings.parapets) city.buildings.parapets.visible = !hide;
+    if (city.buildings.roofCaps) city.buildings.roofCaps.visible = !hide;
   }
 
   app.frameHooks.push(() => {

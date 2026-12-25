@@ -54,7 +54,7 @@ const nearCam = (city) => smoothstep(220.0, 620.0, positionLocal.sub(city.uCam).
 function surfaceMaterial(city, kind) {
   const low = city.app.quality.tier === 'low', dirt = kind === 'dirt';
   const name = kind === 'major' ? 'asphalt_02' : kind === 'minor' ? 'asphalt_04' : 'park_dirt';
-  const tx = pbr(name, { normal: !low });
+  const tx = pbr(name, { normal: !low, arm: !low });
   const xz = positionLocal.xz;
   // turned so the repeat never lines up with a street; tighter tiling for street-level sharpness
   const tuv = turned(xz, kind === 'major' ? 0.47 : kind === 'minor' ? -0.83 : 0.31, dirt ? 2.6 : 3.2);
@@ -96,11 +96,14 @@ function surfaceMaterial(city, kind) {
     alb = alb.mul(smoothstep(road.y.mul(0.25), road.y, al).mul(0.22).oneMinus());
   }
 
+  const arm = !low && tx.armMap ? texture(tx.armMap, tuv) : null;
+  if (arm) alb = alb.mul(mix(float(1.0), arm.r.mul(0.55).add(0.45), near));
+
   const s = weatherSurface(city, alb.max(0.0), { puddles: dirt ? 0.8 : 1, wetDark: dirt ? 0.55 : 0.5, gloss: dirt ? 0.03 : 0.13 });
   const mat = new THREE.MeshPhongNodeMaterial({ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
   mat.colorNode = s.color;
-  mat.specularNode = s.specular;
-  mat.shininessNode = s.shininess;
+  mat.specularNode = arm ? s.specular.mul(arm.g.oneMinus().mul(0.85).add(0.35)) : s.specular;
+  mat.shininessNode = arm ? s.shininess.mul(arm.g.oneMinus().mul(0.75).add(0.5)) : s.shininess;
   if (!low) {
     const tilt1 = texture(tx.normalMap, tuv).rg.sub(0.502).mul(near.mul(dirt ? 2.6 : 2.5));
     const tilt2 = texture(tx.normalMap, tuvMicro).rg.sub(0.502).mul(close.mul(dirt ? 1.2 : 1.4));
@@ -130,12 +133,13 @@ function marksMaterial(city) {
 /** Footpaths, kerbs and medians. `fp` = distance from the kerb line, distance along, painted kerb 0/1, tone. */
 function pavementMaterial(city, paintColor) {
   const low = city.app.quality.tier === 'low';
-  const tx = pbr('concrete_pavers', { normal: !low });
+  const tx = pbr('concrete_pavers', { normal: !low, arm: !low });
   const xz = positionLocal.xz;
   const fp = attribute('fp', 'vec4');
   const near = nearCam(city);
   const puv = turned(xz, 0.35, 2.1);
   const t = texture(tx.map, puv).rgb.div(MEAN.concrete_pavers);
+  const pArm = !low && tx.armMap ? texture(tx.armMap, puv) : null;
   const tl = dot(t, LUM);
   const n = texture(smoothNoise(), xz.div(31.0));
   const fade = near.mul(0.82).add(0.2);
@@ -146,11 +150,12 @@ function pavementMaterial(city, paintColor) {
   const paint = mix(vec3(0.04, 0.04, 0.045), vec3(paintColor[0], paintColor[1], paintColor[2]), block);
   const kept = smoothstep(0.22, 0.5, n.g.mul(0.5).add(n.b.mul(0.5))).mul(fp.z);
   const stone = mix(vec3(0.38, 0.37, 0.35).mul(mix(float(1.0), tl, fade.mul(0.65))), paint, kept);
-  const alb = mix(pave, stone, kerb).mul(fp.w).mul(n.r.mul(0.28).add(0.86));
+  let alb = mix(pave, stone, kerb).mul(fp.w).mul(n.r.mul(0.28).add(0.86));
+  if (pArm) alb = alb.mul(mix(float(1.0), pArm.r.mul(0.55).add(0.45), near));
   const s = weatherSurface(city, alb, { puddles: 0, wetDark: 0.32, gloss: 0.09 });
   const mat = new THREE.MeshPhongNodeMaterial({ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
   mat.colorNode = s.color;
-  mat.specularNode = s.specular;
+  mat.specularNode = pArm ? s.specular.mul(pArm.g.oneMinus().mul(0.8).add(0.4)) : s.specular;
   mat.shininessNode = s.shininess;
   if (!low) {
     const tilt = texture(tx.normalMap, puv).rg.sub(0.502).mul(near.mul(2.1));

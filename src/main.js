@@ -185,12 +185,27 @@ async function start() {
     governor(dt);
   }
 
-  // ---- dynamic resolution -------------------------------------------------------------------
+  // ---- dynamic resolution + 100% Full-Res lock ---------------------------------------------
   // Real GPU time comes from timestamp queries, so it is unaffected by vsync or by the browser
-  // throttling a background window. Resolution drops only when the GPU truly cannot keep up.
+  // throttling a background window. Resolution drops only when the GPU truly cannot keep up,
+  // unless the user enables Full-Res 100% mode.
   const basePR = Math.min(window.devicePixelRatio, quality.maxPixelRatio);
   const gpuTimer = renderer.backend?.hasTimestamp ? new THREE.GPUTimer(renderer) : null;
-  app.gpuMs = 0; app.resScale = 1; app.autoRes = true;
+  app.gpuMs = 0; app.resScale = 1; app.autoRes = localStorage.getItem('ws.fullres') !== '1';
+  app.setFullRes = (on) => {
+    app.autoRes = !on;
+    localStorage.setItem('ws.fullres', on ? '1' : '0');
+    if (on) {
+      app.resScale = 1;
+      const pr = Math.min(window.devicePixelRatio || 1, 2.5);
+      renderer.setPixelRatio(pr);
+      renderer.setSize(window.innerWidth, window.innerHeight, false);
+    } else {
+      renderer.setPixelRatio(basePR * app.resScale);
+      renderer.setSize(window.innerWidth, window.innerHeight, false);
+    }
+  };
+  if (!app.autoRes) app.setFullRes(true);
   let timing = false, timerBusy = false, sinceChange = 0, frameNo = 0;
   function beginGpuTimer() {
     timing = !!gpuTimer && !timerBusy && (frameNo++ & 1) === 0;
