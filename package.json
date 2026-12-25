@@ -1,0 +1,25 @@
+{
+  "name": "world-sim",
+  "version": "1.0.0",
+  "description": "Interactive 3D Earth simulator",
+  "scripts": {
+    "dev": "vite --port 5317 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5317"
+  },
+  "keywords": [],
+  "type": "module",
+  "dependencies": {
+    "@mapbox/vector-tile": "^3.0.0",
+    "astronomy-engine": "^2.1.19",
+    "earcut": "^3.3.0",
+    "gsap": "^3.15.1",
+    "pbf": "^5.2.1",
+    "satellite.js": "^7.2.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.6"
+  },
+  "private": true
+}
