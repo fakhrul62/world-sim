@@ -21,19 +21,31 @@ export function setupCity(app) {
   app.cityPlugins ??= [];
   let loading = null, still = 0, lastLat = 0, lastLon = 0;
 
-  async function enter(lat, lon, { fly = false } = {}) {
+  async function enter(lat, lon, { fly = false, silent = false } = {}) {
     if (loading) return;
     if (fly) app.controls.flyTo({ lat, lon, dist: 1.6, tilt: 0.85 });
     const old = app.city;
     const city = new City(app, lat, lon);
     loading = city;
-    app.busy = true;
+    app.busy = !silent;
     toast.style.display = '';
     pill.style.display = 'none';
+    if (silent) msg.textContent = 'Streaming next city sector…';
     try {
-      await city.load((text, f) => { msg.textContent = text; bar.style.width = Math.round(f * 100) + '%'; });
+      await city.load((text, f) => {
+        msg.textContent = silent ? `Streaming next sector… ${Math.round(f * 100)}%` : text;
+        bar.style.width = Math.round(f * 100) + '%';
+      });
       if (old) { app.emit('cityLeave', old); old.dispose(); }
       app.city = city;
+      // Inherit active Whole-Country Macro Simulation disasters seamlessly at street level
+      const macro = app.countrySim?.stateAt?.(lat, lon);
+      if (macro) {
+        if (macro.rainMm > 10) city.weather?.addRain(0, 0, city.half * 0.9, macro.rainMm, 300);
+        if (macro.windKmh > 110) city.cyclones?.spawn({ x: -320, z: 220, vx: 12, vz: -8, category: 4, rm: 260 });
+        if (macro.flood > 0.3) city.water?.addSource(0, 0, 220);
+        if (macro.blackout) city.props?.setPower?.(0, 0, city.half, false);
+      }
       app.emit('cityEnter', city);
     } catch (err) {
       console.error('city load failed', err);
@@ -42,7 +54,7 @@ export function setupCity(app) {
       await new Promise((r) => setTimeout(r, 2200));
     }
     loading = null;
-    setTimeout(() => { app.busy = false; }, 1500);
+    setTimeout(() => { app.busy = false; }, silent ? 300 : 1500);
     toast.style.display = 'none';
   }
   app.enterCity = (lat, lon) => enter(lat, lon, { fly: true });
@@ -69,7 +81,10 @@ export function setupCity(app) {
 
     const wants = alt < ENTER_ALT && !inside && !loading && Math.abs(c.lat) < 84;
     pill.style.display = wants && city?.touched ? '' : 'none';
-    if (wants && still > 0.7 && !(city?.touched)) enter(c.lat, c.lon);
+    // Seamless border-free streaming: if already in an untouched city and crossing its edge, stream next sector silently
+    if (wants && !(city?.touched) && (city?.ready ? still > 0.25 : still > 0.7)) {
+      enter(c.lat, c.lon, { silent: !!city?.ready });
+    }
 
     if (city?.ready && city.group.visible) {
       const simDt = app.clock.paused ? 0 : Math.min(dt, 0.05) * app.citySpeed;
@@ -80,8 +95,11 @@ export function setupCity(app) {
       app.scene.fog.color.copy(city.skyColor).multiplyScalar(0.96);
     } else {
       app.scene.fog.density = 0;
-      app.ambient.visible = false;
-      app.sky.sunLight.visible = false;
+      const lit3d = !!app.photogrammetry?.active;
+      app.ambient.visible = lit3d;
+      if (lit3d && app.ambient.intensity < 0.5) app.ambient.intensity = Math.PI * 0.85;
+      app.sky.sunLight.visible = lit3d;
+      if (lit3d && app.sky.sunLight.intensity < 0.5) app.sky.sunLight.intensity = Math.PI * 1.1;
       app.sky.moonLight.visible = false;
     }
   });

@@ -22,6 +22,8 @@ import { setupCameraUI } from './ui/camera.js';
 import { setupGtaWalk } from './ui/gtaWalk.js';
 import { setupSandbox } from './ui/sandbox.js';
 import { setupLiveData } from './ui/live.js';
+import { setupCountrySim } from './earth/countrySim.js';
+import { setupPhotogrammetry } from './earth/photogrammetry.js';
 import { setupAudio } from './audio/audio.js';
 import { setupPost } from './core/post.js';
 import { setTextureTier } from './city/lib/textures.js';
@@ -245,6 +247,8 @@ async function start() {
   setupGtaWalk(app);
   setupCameraUI(app);
   setupLiveData(app);
+  setupCountrySim(app);
+  setupPhotogrammetry(app);
   setupHelp(app);
   setupLocate(app);
   for (const [name, fn] of [['places', setupPlaces], ['audio', setupAudio], ['post', setupPost]]) {

@@ -120,11 +120,23 @@ export function setupLiveData(app) {
     }
   }
 
-  // ---- UI Bar (top-center-right, compact) -----------------------------------
+  // ---- UI Bar (top-center, compact) -----------------------------------------
+  const countryBtn = h('button', {
+    class: 'chip',
+    title: 'Simulate the whole country under the camera (highways, rivers, power grid, macro disasters)',
+    onclick: () => {
+      if (app.countrySim?.active) { app.countrySim.stop(); countryBtn.classList.remove('on'); return; }
+      const c = app.borders.countryAt(controls.cur.lat, controls.cur.lon)
+        || (app.selection?.type === 'country' ? app.selection.items[0] : null);
+      if (!c) { showBadge('Move over a country or select one first'); return; }
+      app.countrySim?.start(c);
+      countryBtn.classList.add('on');
+    },
+  }, 'Country Sim');
   const wxBtn = h('button', { class: 'chip', title: 'Apply real-time weather at current location (Open-Meteo)', onclick: syncWeather }, 'Live Wx');
   const eqBtn = h('button', { class: 'chip', title: 'Toggle live 24h earthquakes (USGS)', onclick: () => toggleQuakes(eqBtn) }, 'Quakes');
   const flBtn = h('button', { class: 'chip', title: 'Toggle live regional flights (OpenSky)', onclick: () => toggleFlights(flBtn) }, 'Flights');
-  const bar = h('div', { class: 'live-bar panel' }, wxBtn, eqBtn, flBtn);
+  const bar = h('div', { class: 'live-bar panel' }, countryBtn, wxBtn, eqBtn, flBtn);
   root.appendChild(bar);
 
   app.frameHooks.push(() => {

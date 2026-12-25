@@ -12,6 +12,7 @@ import { Rooftops } from './rooftops.js';
 import { Signs } from './signs.js';
 import { Props } from './props.js';
 import { RealData } from './realdata.js';
+import { HorizonSkyline } from './horizon.js';
 
 export function registerCitySystems(app) {
   const step = (label, f, make) => async (city, progress) => { if (label) { progress(label, f); await pause(); } return make(city); };
@@ -28,6 +29,7 @@ export function registerCitySystems(app) {
     step(null, 0, (city) => (city.debris = new Debris(city))),
     step(null, 0, (city) => (city.cyclones = new CycloneSystem(city))),
     step(null, 0, (city) => (city.realdata = new RealData(city))),
+    step(null, 0, (city) => (city.horizon = new HorizonSkyline(city))),
   ];
 }
 const pause = () => new Promise((r) => setTimeout(r, 0));
