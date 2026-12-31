@@ -125,7 +125,7 @@ export class WxFx {
     const city = this.city;
     const N = this.nSplash = q === 'low' ? 300 : q === 'medium' ? 600 : q === 'high' ? 1000 : 1400;
     this.siteArr = new Float32Array(N * 4);            // x, y, z, strength (0 = off)
-    this.siteAttr = new THREE.InstancedBufferAttribute(this.siteArr, 4).setUsage(THREE.DynamicDrawUsage);
+    this.siteAttr = new THREE.InstancedBufferAttribute(this.siteArr, 4);
     const rnd = new Float32Array(N * 2);
     for (let i = 0; i < rnd.length; i++) rnd[i] = Math.random();
     const site = instancedBufferAttribute(this.siteAttr, 'vec4');
@@ -257,9 +257,9 @@ export class WxFx {
     const Q = this._maxQ = 200;
     this._bp = new Float32Array(Q * 12); this._bs = new Float32Array(Q * 4); this._bb = new Float32Array(Q * 4);
     const g = new THREE.BufferGeometry();
-    this._bpA = new THREE.BufferAttribute(this._bp, 3).setUsage(THREE.DynamicDrawUsage);
-    this._bsA = new THREE.BufferAttribute(this._bs, 1).setUsage(THREE.DynamicDrawUsage);
-    this._bbA = new THREE.BufferAttribute(this._bb, 1).setUsage(THREE.DynamicDrawUsage);
+    this._bpA = new THREE.BufferAttribute(this._bp, 3);
+    this._bsA = new THREE.BufferAttribute(this._bs, 1);
+    this._bbA = new THREE.BufferAttribute(this._bb, 1);
     g.setAttribute('position', this._bpA);
     g.setAttribute('bAcross', this._bsA);              // -1..1 across the ribbon
     g.setAttribute('bBri', this._bbA);

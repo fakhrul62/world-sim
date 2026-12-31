@@ -426,9 +426,9 @@ export class Water {
     }
     this.idx = new Uint32Array((N - 1) * (N - 1) * 6);
     const geo = this.geo = new THREE.BufferGeometry();
-    this.posAttr = new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage);
-    this.waAttr = new THREE.BufferAttribute(wa, 4).setUsage(THREE.DynamicDrawUsage);
-    this.idxAttr = new THREE.BufferAttribute(this.idx, 1).setUsage(THREE.DynamicDrawUsage);
+    this.posAttr = new THREE.BufferAttribute(pos, 3);
+    this.waAttr = new THREE.BufferAttribute(wa, 4);
+    this.idxAttr = new THREE.BufferAttribute(this.idx, 1);
     geo.setAttribute('position', this.posAttr);
     geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
     geo.setAttribute('wa', this.waAttr);
@@ -516,7 +516,6 @@ export class Water {
     mm.positionNode = vec3(positionLocal.x.mul(wide), positionLocal.y.mul(pulse.mul(0.38).add(1.0)), positionLocal.z.mul(wide));
     mm.colorNode = vec3(0.86, 0.9, 0.93).mul(pulse.mul(0.07).add(0.93));
     this.srcMesh = this.sourceMesh = new THREE.InstancedMesh(mg, mm, 32);
-    this.srcMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.srcMesh.count = 0;
     this.srcMesh.visible = false;
     this.srcMesh.frustumCulled = false;
@@ -530,7 +529,6 @@ export class Water {
     rm.colorNode = vec3(0.9, 0.94, 0.97).mul(this.uLight);
     rm.opacityNode = pow(wave, 3.0).mul(smoothstep(0.1, 0.28, dist)).mul(smoothstep(0.35, 1.0, dist).oneMinus()).mul(0.6);
     this.srcRings = new THREE.InstancedMesh(rg, rm, 32);
-    this.srcRings.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.srcRings.count = 0;
     this.srcRings.visible = false;
     this.srcRings.frustumCulled = false;
@@ -548,7 +546,6 @@ export class Water {
     };
     const make = (geo, count) => {
       const m = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ color: 0xffffff }), count);
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.instanceMatrix.array.fill(0);
       m.setColorAt(0, new THREE.Color(1, 1, 1));
       m.frustumCulled = false;

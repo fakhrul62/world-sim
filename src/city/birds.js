@@ -33,7 +33,6 @@ export class Birds {
     // positionLocal is already instance-transformed here; the wing span comes from the raw model vertex
     mat.positionNode = positionLocal.add(vec3(0, abs(positionGeometry.x).mul(flap).mul(0.55), 0));
     this.mesh = new THREE.InstancedMesh(birdGeometry(), mat, N);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     city.group.add(this.mesh);
   }

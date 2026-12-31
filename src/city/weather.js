@@ -176,8 +176,8 @@ export class Weather {
     const P = this.maxPuffs = q === 'low' ? 260 : q === 'medium' ? 420 : 700;
     this.puffPos = new Float32Array(P * 3);
     this.puffInfo = new Float32Array(P * 4);         // size, alpha, shade, rotation
-    this.posAttr = new THREE.InstancedBufferAttribute(this.puffPos, 3).setUsage(THREE.DynamicDrawUsage);
-    this.infoAttr = new THREE.InstancedBufferAttribute(this.puffInfo, 4).setUsage(THREE.DynamicDrawUsage);
+    this.posAttr = new THREE.InstancedBufferAttribute(this.puffPos, 3);
+    this.infoAttr = new THREE.InstancedBufferAttribute(this.puffInfo, 4);
     this.cloudLight = uniform(new THREE.Color(1, 1, 1));
     this.uSunScr = uniform(new THREE.Vector2());     // Sun direction on screen (right, up), scaled by daylight
     const pm = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, fog: false });

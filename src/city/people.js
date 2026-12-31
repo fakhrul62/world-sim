@@ -8,7 +8,7 @@
 // plus act 'walk'|'run'|'wade'|'idle'|'shelter'|'inside'|'down'|'stranded' (finer than state),
 // kind 0 man / 1 woman / 2 child, umb (umbrella open), away (indoors for the night or between trips).
 import * as THREE from 'three/webgpu';
-import { attribute, instancedBufferAttribute, varying, vec3, float, sin, cos, step, mix, floor, fract, smoothstep } from 'three/tsl';
+import { attribute, instancedBufferAttribute, varying, vec3, vec4, mat4, float, sin, cos, step, mix, floor, fract, smoothstep } from 'three/tsl';
 import { weatherDim, wuvLocal } from './lib/surface.js';
 
 const TAU = Math.PI * 2;
@@ -289,9 +289,10 @@ function addCart(g, x, y, z, dx, dz, kind) {
 /**
  * Lit material for the figures. colAttr = packed top, bottom, skin, hair colours;
  * styAttr = (skirt length 0..1, skirtIsTop + 2 longSleeve + 4 sash, brightness, wet line height);
- * animAttr (near figure only) = (walk phase, swing amplitude in radians, arms raised 0..1, -).
+ * animAttr (near figure only) = (walk phase, swing amplitude in radians, arms raised 0..1, -),
+ * matrixAttr = the instance matrices of the mesh that wears it (needed with animAttr).
  */
-function figureMaterial(city, colAttr, styAttr, animAttr) {
+function figureMaterial(city, colAttr, styAttr, animAttr, matrixAttr) {
   const mat = new THREE.MeshLambertNodeMaterial();
   const P0 = attribute('position', 'vec3');
   const part = attribute('aPart', 'vec4');
@@ -314,7 +315,9 @@ function figureMaterial(city, colAttr, styAttr, animAttr) {
     const up = sin(anim.x.add(part.z.mul(1.3))).mul(0.25).add(2.7);
     const ang = leg.mul(swing).add(arm.mul(mix(swing.mul(0.8), up, anim.z)));
     const c = cos(ang), s = sin(ang), dy = y.sub(part.y);
-    mat.positionNode = vec3(x, part.y.add(dy.mul(c)).add(z.mul(s)), z.mul(c).sub(dy.mul(s)));
+    // positionNode replaces the already instanced position, so the pose has to go through the instance matrix here
+    const column = (k) => instancedBufferAttribute(new THREE.InterleavedBufferAttribute(matrixAttr, 4, k * 4), 'vec4');
+    mat.positionNode = mat4(column(0), column(1), column(2), column(3)).mul(vec4(x, part.y.add(dy.mul(c)).add(z.mul(s)), z.mul(c).sub(dy.mul(s)), 1.0)).xyz;
   }
 
   const unpack = (v) => {
@@ -428,10 +431,9 @@ export class People {
 
   _buildGPU() {
     const city = this.city, NC = this.nearCap, FC = this.capacity, UC = this.umbCap;
-    const inst = (arr, dynamic) => { const a = new THREE.InstancedBufferAttribute(arr, 4); if (dynamic) a.setUsage(THREE.DynamicDrawUsage); return a; };
+    const inst = (arr) => new THREE.InstancedBufferAttribute(arr, 4);
     const mesh = (geo, mat, n) => {
       const m = new THREE.InstancedMesh(geo, mat, n);
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.frustumCulled = false;
       m.count = 0;
       m.visible = false;
@@ -439,13 +441,15 @@ export class People {
       return m;
     };
     this.nCol = new Float32Array(NC * 4); this.nSty = new Float32Array(NC * 4); this.nAnim = new Float32Array(NC * 4);
-    this.nColA = inst(this.nCol, true); this.nStyA = inst(this.nSty, true); this.nAnimA = inst(this.nAnim, true);
-    this.nearMesh = mesh(figureGeometry(), figureMaterial(city, this.nColA, this.nStyA, this.nAnimA), NC);
+    this.nColA = inst(this.nCol); this.nStyA = inst(this.nSty); this.nAnimA = inst(this.nAnim);
+    const poses = new THREE.InstancedBufferAttribute(new Float32Array(NC * 16), 16);
+    this.nearMesh = mesh(figureGeometry(), figureMaterial(city, this.nColA, this.nStyA, this.nAnimA, poses), NC);
+    this.nearMesh.instanceMatrix = poses;
     this.fCol = new Float32Array(FC * 4); this.fSty = new Float32Array(FC * 4);
-    this.fColA = inst(this.fCol, true); this.fStyA = inst(this.fSty, true);
+    this.fColA = inst(this.fCol); this.fStyA = inst(this.fSty);
     this.farMesh = mesh(farGeometry(), figureMaterial(city, this.fColA, this.fStyA, null), FC);
     this.uCol = new Float32Array(UC * 4);
-    this.uColA = inst(this.uCol, true);
+    this.uColA = inst(this.uCol);
     this.umbMesh = mesh(umbrellaGeometry(), umbrellaMaterial(this.uColA), UC);
     this.cartMesh = null;
   }
@@ -1198,5 +1202,8 @@ export class People {
     this._partT = 0;
   }
 
-  dispose() { this._dead = true; }
+  dispose() {
+    this._dead = true;
+    for (const a of [this.nColA, this.nStyA, this.nAnimA, this.fColA, this.fStyA, this.uColA]) a.dispose();
+  }
 }

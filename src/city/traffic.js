@@ -25,10 +25,13 @@ export class Traffic {
     this.pending = 0;                 // vehicles waiting outside the map to enter
     this.stepId = 0;
     this.t = 0;
+    this.stepEvery = q === 'low' || q === 'medium' ? 0.06 : 0.03;
+    this._eye = new THREE.Vector3(); this._eyeDir = new THREE.Vector3(); this._dir = new THREE.Vector3();
     this.overlay = false;             // congestion colours on the road surface (a map-style overlay; off for realism)
     this.stats = { count: 0, avgKmh: 0, stopped: 0, entering: 0, arrived: 0, freeKmh: 0 };
     /** Things on the street that are not traffic (the player, their cars): { x, z, head, len, w, vx, vz }. */
     this.obstacles = [];
+    this._stagger = 0;
     this._acc = 0; this._statT = 0; this._tintT = 0; this._reroutes = 0;
 
     const country = city.app.borders.countryAt(city.lat, city.lon);
@@ -46,7 +49,6 @@ export class Traffic {
     lmat.colorNode = vec4(attribute('color', 'vec3').mul(city.uNight).mul(0.55), 1.0);
     const instanced = (geo, material, n) => {
       const mesh = new THREE.InstancedMesh(geo, material, n);
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.frustumCulled = false; mesh.visible = false; mesh.count = 0;
       city.group.add(mesh);
       return mesh;
@@ -56,7 +58,7 @@ export class Traffic {
       const levels = [this.lod[0][1], this.lod[1][1], cap].map((n, lod) => {
         n = Math.min(n, cap);
         const geo = vehicleGeometry(kind, { lod });
-        for (const name of ['paint', 'motion']) geo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage));
+        for (const name of ['paint', 'motion']) geo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
         const mesh = instanced(geo, mat, n);
         mesh.receiveShadow = true;
         return mesh;
@@ -254,9 +256,9 @@ export class Traffic {
   // ---- simulation step -------------------------------------------------------------------
 
   update(dt, simDt) {
-    // the driver model runs at ~30 Hz; in between, cars glide on at their current speed
+    // the driver model runs at ~30 Hz (~15 Hz on small machines); in between, cars glide on at their current speed
     this._lag = (this._lag || 0) + simDt;
-    if (this._lag >= 0.03) {
+    if (this._lag >= this.stepEvery) {
       const steps = Math.min(4, Math.max(1, Math.ceil(this._lag / 0.2)));
       const h = this._lag / steps;
       for (let k = 0; k < steps; k++) this._step(h);
@@ -429,8 +431,16 @@ export class Traffic {
     this.blobs.count = 0;
     close.length = 0;
     const [, [midR]] = this.lod;
+    // Cars well out of view and out of reach only need their position now and then, unless the view has just swung round.
+    view.getWorldDirection(this._dir);
+    const steady = this._dir.dot(this._eyeDir) > 0.9995 && this._eye.distanceToSquared(cam) < 4;
+    this._eyeDir.copy(this._dir); this._eye.copy(cam);
     for (const car of this.cars) {
       const e = car.edge;
+      if (car.rest > 0) {
+        if (steady && car.state === 'drive') { car.rest--; continue; }
+        car.rest = 0;
+      }
       if (car.state !== 'held') {
         if (!e) continue;
         Roads.pointOn(e.pts, e.cum, Math.max(0, Math.min(e.len, car.s + car.v * lag) - car.len / 2), P, car.hint);
@@ -448,7 +458,11 @@ export class Traffic {
       car.dist = Math.hypot(car.x - cam.x, car.y - cam.y, car.z - cam.z);
       // generous margin: the camera still moves after this
       ball.center.set(car.x, car.y + 1, car.z); ball.radius = car.len + 4 + car.dist * 0.08;
-      if (!this._frustum.intersectsSphere(ball)) continue;
+      if (!this._frustum.intersectsSphere(ball)) {
+        ball.radius += 40;
+        if (car.dist > 80 && !this._frustum.intersectsSphere(ball)) car.rest = 5 + (this._stagger = (this._stagger + 1) & 3);
+        continue;
+      }
       if (car.dist < midR) close.push(car); else this._draw(car, 2);
       if (night) { const l = this.meshes[car.kind].lights; if (l.count < l.instanceMatrix.count) this._matrix(l.instanceMatrix.array, l.count++, car); }
     }

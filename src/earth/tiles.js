@@ -224,6 +224,8 @@ export class TileGlobe {
     this._alt = Math.max(0.02, camR - R);
     this._k = viewportH / (2 * Math.tan((camera.fov * DEG) / 2));
     this._tau = 1.45 / this.detail;
+    // at eye level the map beyond the simulated city is seen edge-on, mostly behind houses: one zoom step less will do
+    this._graze = 3.2 + 6 * clamp((0.12 - this._alt) / 0.08, 0, 1);
     this._cam = cam;
     this._now = now;
 
@@ -267,7 +269,7 @@ export class TileGlobe {
     const d = Math.max(node.center.distanceTo(this._cam) - node.radius, this._alt);
     // ground far beyond the camera's height (towards the horizon) may be coarser
     const far = Math.min(1, Math.max(0, (d / this._alt - 1.6) / 5));
-    const texelPx = ((node.texelKm / d) * this._k) / (1 + 3.2 * far);
+    const texelPx = ((node.texelKm / d) * this._k) / (1 + this._graze * far);
 
     if (node.z < MAX_Z && texelPx > this._tau) {
       node.split();

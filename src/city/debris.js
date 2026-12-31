@@ -75,7 +75,6 @@ export class Debris {
     mat.specularNode = mix(vec3(0.18), vec3(0.65), ribbed);
     mat.shininessNode = mix(float(18.0), float(72.0), ribbed);
     this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, N);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.instanceMatrix.array.fill(0);
     this.mesh.setColorAt(0, new THREE.Color(1, 1, 1));
     this.mesh.frustumCulled = false;
@@ -88,8 +87,8 @@ export class Debris {
     this.dPos = new Float32Array(D * 3); this.dInfo = new Float32Array(D * 4);      // info: size, alpha, shade, rotation
     this.dAge = new Float32Array(D); this.dLife = new Float32Array(D); this.dSize = new Float32Array(D);
     this.nDust = 0;
-    this.dPosAttr = new THREE.InstancedBufferAttribute(this.dPos, 3).setUsage(THREE.DynamicDrawUsage);
-    this.dInfoAttr = new THREE.InstancedBufferAttribute(this.dInfo, 4).setUsage(THREE.DynamicDrawUsage);
+    this.dPosAttr = new THREE.InstancedBufferAttribute(this.dPos, 3);
+    this.dInfoAttr = new THREE.InstancedBufferAttribute(this.dInfo, 4);
     this.uDust = uniform(new THREE.Color(0.6, 0.56, 0.5));
     this.dustTex = dustTexture();
     const dm = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, fog: false });

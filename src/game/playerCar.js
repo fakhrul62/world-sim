@@ -89,8 +89,9 @@ export class PlayerCar {
     this.blob.position.y = 0.02;
     this.object.add(this.lights, this.blob);
     this.object.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
-    mesh.castShadow = mesh.receiveShadow = true;
-    for (const w of this.wheels) w.wheel.castShadow = true;
+    mesh.receiveShadow = true;
+    this.setCastShadow = (on) => { mesh.castShadow = on; for (const w of this.wheels) w.wheel.castShadow = on; };
+    this.setCastShadow(true);
 
     // points along the bodywork that are tested against walls
     this.hull = [];

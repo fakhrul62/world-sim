@@ -27,6 +27,8 @@ export function setupGtaWalk(app) {
   const hud = createHud(root);
   const chase = new ChaseCamera(app.camera);
   const shadows = app.quality.shadows;
+  const smallGpu = app.quality.tier === 'medium';
+  let shadowT = 0;
 
   const state = {
     active: false, firstPerson: false, slow: false,
@@ -170,6 +172,7 @@ export function setupGtaWalk(app) {
       .find((p) => !wallAt(city, p.x, p.z, c.y) && others.every((o) => boxDistance(o, p.x, p.z) > RADIUS));
     const p = free || { x: c.x + k * driver * out, z: c.z - s * driver * out };
     Object.assign(state, { x: p.x, z: p.z, y: groundAt(city, p.x, p.z), vx: c.vx * 0.5, vy: 0, vz: c.vz * 0.5, head: c.head, grounded: true, jumped: false });
+    c.setCastShadow(true); c.parkedShadow = true; city.shadowDirty = true;
     car = null;
     scanT = 0.3;
   }
@@ -257,6 +260,18 @@ export function setupGtaWalk(app) {
       k = Math.max(k, a * a * (s.type === 'tornado' ? 1 : 0.45));
     }
     return k;
+  }
+
+  /** Redrawing the shadow map means drawing the whole neighbourhood again, so do it only while something of the player moves. */
+  function moveShadow(dt, city, speed) {
+    shadowT += dt;
+    if (car && smallGpu) {
+      // on the move the car makes do with the soft patch underneath it, like the traffic around it
+      const parked = speed < 0.4;
+      if (parked !== car.parkedShadow) { car.parkedShadow = parked; car.setCastShadow(parked); city.shadowDirty = true; }
+      return;
+    }
+    if (speed > 0.05 || !state.grounded || shadowT > 0.2) { shadowT = 0; city.shadowDirty = true; }
   }
 
   const _w = { x: 0, z: 0 };
@@ -385,7 +400,7 @@ export function setupGtaWalk(app) {
     controls.altKm = Math.max(0.002, (chase.pos.y - city.heightAt(chase.pos.x, chase.pos.z)) * 0.001);
 
     if (city.traffic) city.traffic.obstacles = car ? cars : [...cars, { x: state.x, z: state.z, head: state.head, len: 0.7, w: 0.7, vx: state.vx, vz: state.vz }];
-    if (shadows) city.shadowDirty = true;       // the player and the car cast moving shadows
+    if (shadows) moveShadow(dt, city, speed);
 
     // ---- display
     scanT -= dt;

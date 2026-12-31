@@ -16,7 +16,7 @@ import { RealData } from './realdata.js';
 import { HorizonSkyline } from './horizon.js';
 
 export function registerCitySystems(app) {
-  const step = (label, f, make) => async (city, progress) => { if (label) { progress(label, f); await pause(); } return make(city); };
+  const step = (label, f, make) => async (city, progress) => { if (label) { progress(label, f); await pause(); } return city.disposed ? null : make(city); };
   app.cityPlugins = [
     step(null, 0, (city) => (city.weather = new Weather(city))),
     step('Fitting out the rooftops…', 0.84, (city) => (city.rooftops = new Rooftops(city))),

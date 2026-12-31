@@ -1024,7 +1024,6 @@ export class RoadVisuals {
   _buildBarriers() {
     this.barrierMax = 384;
     this.barriers = new THREE.InstancedMesh(barricadeGeometry(), new THREE.MeshLambertNodeMaterial({ vertexColors: true }), this.barrierMax);
-    this.barriers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.barriers.count = 0;
     this.barriers.frustumCulled = false;
     this.city.group.add(this.barriers);

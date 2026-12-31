@@ -25,7 +25,6 @@ export class ChunkedInstances {
     this.dirty = true;
     this._key = '';
     this.mesh = new THREE.InstancedMesh(geometry, material, max);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.count = 0;
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = castShadow;

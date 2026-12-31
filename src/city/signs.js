@@ -972,7 +972,6 @@ export class Signs {
     pg.tex = tex;
     pg.pos = new Float32Array(Q * 12); pg.nrm = new Float32Array(Q * 12); pg.uv = new Float32Array(Q * 8); pg.lit = new Float32Array(Q * 4);
     pg.attrs = [new THREE.BufferAttribute(pg.pos, 3), new THREE.BufferAttribute(pg.nrm, 3), new THREE.BufferAttribute(pg.uv, 2), new THREE.BufferAttribute(pg.lit, 1)];
-    for (const a of pg.attrs) a.setUsage(THREE.DynamicDrawUsage);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', pg.attrs[0]);
     geo.setAttribute('normal', pg.attrs[1]);

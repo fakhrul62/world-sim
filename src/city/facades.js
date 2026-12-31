@@ -118,7 +118,6 @@ export class Facades {
       const mesh = new THREE.InstancedMesh(make(), t === VEIL ? veil : mat, cfg.max[t]);
       mesh.name = 'facade-' + ['trim', 'frames', 'railings', 'solid-railings', 'ac', 'far-railings'][t];
       mesh.setColorAt(0, new THREE.Color(1, 1, 1));
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
       mesh.count = 0;
       mesh.frustumCulled = false;
       mesh.castShadow = t !== FRAME && t !== VEIL && city.app.quality.tier !== 'low';

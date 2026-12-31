@@ -8,7 +8,7 @@
 import * as THREE from 'three/webgpu';
 import {
   attribute, instancedBufferAttribute, positionLocal, uv, vec3, vec4, uniform, mix, max, sin, hash, instanceIndex,
-  smoothstep, length, dot,
+  smoothstep, length, dot, cross, normalLocal, varying,
 } from 'three/tsl';
 import { ChunkedInstances } from './lib/chunked.js';
 import { weatherDim, wuvLocal } from './lib/surface.js';
@@ -16,7 +16,6 @@ import { Roads } from './roads.js';
 
 const TIER = { low: 0.55, medium: 1, high: 1.5, ultra: 2 };
 const HIDE_ABOVE = 800;
-const PIX = 0.00045;                    // half a pixel in radians: thinner wires are widened and faded instead
 
 // What a street looks like depends on where it is. poles = [lowest, highest] road rank that
 // carries overhead lines (null: cables are underground), tangle = share of spans that also
@@ -234,20 +233,22 @@ function shelterGeometry(roof) {
 }
 
 /** One span of lines between two poles: z runs 0..1 along the span, x across it, y from the pole foot.
- *  lines: [x, height, sag, half-width, skew]. Ribbons are widened in the shader (wside) so they never go sub-pixel. */
+ *  lines: [x, height, sag, half-width, skew]. Only centre lines are stored: the shader turns every ribbon towards
+ *  the camera (normal = span direction, wside = which edge) and keeps it at least one pixel wide. */
 function wireGeometry(lines, segs) {
-  const pos = [], side = [], uvs = [];
+  const pos = [], dir = [], side = [], uvs = [];
   for (const [x, y, sag, hw, skew = 1] of lines) {
     for (let s = 0; s < segs; s++) {
       for (const t of [s / segs, (s + 1) / segs]) {
         const u = Math.pow(t, skew), w = 4 * u * (1 - u);
-        for (const sd of [-1, 1]) { pos.push(x + sd * hw, y - sag * w, t); side.push(sd, 0, 0); uvs.push(hw, w); }
+        for (const sd of [-1, 1]) { pos.push(x, y - sag * w, t); dir.push(0, 0, 1); side.push(sd); uvs.push(hw, w); }
       }
     }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('wside', new THREE.Float32BufferAttribute(side, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(dir, 3));
+  g.setAttribute('wside', new THREE.Float32BufferAttribute(side, 1));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   g.setIndex(quadIndex(pos.length / 12));
   return g;
@@ -390,9 +391,9 @@ class Batch {
     this.grid = new Map(); this.items = []; this.live = []; this.tpl = {};
     this.P = new Float32Array(maxVerts * 3); this.N = new Float32Array(maxVerts * 3); this.C = new Float32Array(maxVerts * 3);
     const g = new THREE.BufferGeometry();
-    this.aP = new THREE.BufferAttribute(this.P, 3).setUsage(THREE.DynamicDrawUsage);
-    this.aN = new THREE.BufferAttribute(this.N, 3).setUsage(THREE.DynamicDrawUsage);
-    this.aC = new THREE.BufferAttribute(this.C, 3).setUsage(THREE.DynamicDrawUsage);
+    this.aP = new THREE.BufferAttribute(this.P, 3);
+    this.aN = new THREE.BufferAttribute(this.N, 3);
+    this.aC = new THREE.BufferAttribute(this.C, 3);
     g.setAttribute('position', this.aP); g.setAttribute('normal', this.aN); g.setAttribute('color', this.aC);
     g.setIndex(new THREE.BufferAttribute(quadIndex(maxVerts / 4, Uint32Array), 1));
     g.setDrawRange(0, 0);
@@ -549,7 +550,7 @@ export class Props {
     this.sites = new Map();            // building id -> scaffolding standing against it
     this._wi = 0; this._sfxT = -1e9; this._sigT = 0; this._statT = 0;
     this._tmp = []; this._w = { x: 0, z: 0 };
-    this.uWide = uniform(0.03);        // half-width (m) below which wires are widened
+    this.uPix = uniform(0.0005);       // half a drawn pixel in radians: thinner wires are widened and faded instead
     this.uWireA = uniform(1);
 
     this._build(tier, k);
@@ -566,7 +567,7 @@ export class Props {
   _build(tier, k) {
     const city = this.city, cfg = this.cfg, R = this.radius, shadows = tier !== 'low';
     const chunk = (geometry, material, maxN, opts = {}) => new ChunkedInstances(city, { geometry, material, cell: 64, radius: R, max: maxN, hideAbove: HIDE_ABOVE, colors: false, ...opts });
-    const stateAttr = (n) => new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    const stateAttr = (n) => new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
     const WARM = vec3(1.0, 0.74, 0.42), COOL = vec3(0.86, 0.93, 1.0);
 
     // lamp posts: state = (lit, random 0..1, colour 0 sodium .. 1 LED)
@@ -602,9 +603,12 @@ export class Props {
     const hw0 = uv().x, slack = uv().y;
     // the wind pushes the slack middle of every span sideways, in gusts
     const push = city.uWind.y.mul(0.012).mul(sin(city.uTime.mul(1.7).add(hash(instanceIndex).mul(6.283))).mul(0.35).add(0.85)).mul(slack);
-    wm.positionNode = positionLocal.add(attribute('wside', 'vec3').mul(max(this.uWide.sub(hw0), 0.0))).add(vec3(push, push.mul(0.35), 0.0));
+    const toCam = city.uCam.sub(positionLocal);
+    const wide = toCam.length().mul(this.uPix).max(0.012);        // half-width (m) of one pixel at this vertex
+    const across = cross(normalLocal, toCam);
+    wm.positionNode = positionLocal.add(across.div(max(across.length(), 1e-4)).mul(attribute('wside', 'float')).mul(max(wide, hw0))).add(vec3(push, push.mul(0.35), 0.0));
     wm.colorNode = vec4(vec3(0.035, 0.035, 0.04).mul(city.uDay.mul(0.85).add(0.15)), 1.0);
-    wm.opacityNode = hw0.div(max(hw0, this.uWide)).mul(this.uWireA);
+    wm.opacityNode = varying(hw0.div(max(hw0, wide))).mul(this.uWireA);
     const maxW = Math.round(560 * k);
     this.wires = { chunk: chunk(wireGeometry(POWER_LINES, 4), wm, maxW), state: null, dirty: false };
     this.cables = { chunk: chunk(wireGeometry(CABLES[cfg.heavy ? 'heavy' : this.region === 'japan' ? 'neat' : 'light'], cfg.heavy ? 5 : 4), wm, maxW), state: null, dirty: false };
@@ -1157,7 +1161,8 @@ export class Props {
     }
 
     // wires thinner than a pixel are widened to one and faded by the same factor
-    this.uWide.value = Math.max(0.012, (city.viewDist || 300) * PIX);
+    const { camera, renderer } = city.app;
+    this.uPix.value = Math.tan((camera.fov * Math.PI) / 360) / Math.max(1, renderer.domElement.height);
 
     for (const set of this.sets) {
       const m = set.chunk.mesh, v = m.instanceMatrix.version;

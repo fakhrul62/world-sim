@@ -10,6 +10,7 @@ import { Buildings } from './buildings.js';
 import { Roads } from './roads.js';
 
 export const DEM_N = 129;
+const IDENTITY = new THREE.Matrix4();
 
 export class City {
   constructor(app, lat, lon) {
@@ -185,10 +186,12 @@ export class City {
     this.groundSys.build();
     this.systems.push(this.groundSys);
     await tick();
+    if (this.disposed) return;
 
     onProgress(`Raising ${osm.buildings.length.toLocaleString('en-US')} buildings…`, 0.7);
     this.buildings = new Buildings(this, osm.buildings);
     await tick();
+    if (this.disposed) return;
 
     onProgress('Paving roads…', 0.8);
     this.roads = new Roads(this, osm.roads, osm.roadNames);
@@ -200,6 +203,9 @@ export class City {
       if (sys) this.systems.push(sys);
       if (this.disposed) return;
     }
+
+    // nearly everything is modelled in place: spare the renderer from recomputing hundreds of identity matrices per frame
+    this.group.traverse((o) => { if (o !== this.group && o.matrix.equals(IDENTITY) && o.position.lengthSq() === 0) o.matrixAutoUpdate = false; });
 
     this.ready = true;
     onProgress('Ready', 1);
@@ -326,8 +332,10 @@ export class City {
     this.group.traverse((o) => {
       o.geometry?.dispose();
       if (o.material) for (const m of [].concat(o.material)) m.dispose?.();
+      if (o.isInstancedMesh) o.dispose();            // the only thing that frees its instance matrices and colours
     });
     this.photoTex?.dispose();
+    this.photo = this.photoCanvas = this.osm = this.labelItems = null;    // tens of MB, should anything still hold this patch
     this.weatherTex.dispose(); this.windTex.dispose();
     if (!this.shown) return;             // never took over: the tiles and the fog belong to another patch
     U.overcast.value = 0; U.fogDensity.value = 0.012; U.fogColor.value.setRGB(0.62, 0.74, 0.92);

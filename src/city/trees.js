@@ -39,7 +39,7 @@ export class Trees {
     // levels[species][detail] = the instanced meshes of that model; they share their per-tree data:
     // tint, and base = (x, y, z, scale) of the foot, so the shader knows each vertex's height on ITS tree
     this.levels = this.species.map((name, sp) => name && [this.heroCap, this.nearCap, sp === 2 ? Math.ceil(cap * 0.3) : cap].map((n, lod) => {
-      const dyn = (k) => new THREE.InstancedBufferAttribute(new Float32Array(n * k), k).setUsage(THREE.DynamicDrawUsage);
+      const dyn = (k) => new THREE.InstancedBufferAttribute(new Float32Array(n * k), k);
       const matrix = dyn(16), base = dyn(4), tint = dyn(3), model = treeModel(name, lod);
       const meshes = Object.entries(model).map(([part, geo]) => {
         geo.setAttribute('base', base);
@@ -157,7 +157,7 @@ export class Trees {
     for (const t of near) this._put(t, t.dist < HERO_R && alt < 150 ? 0 : 1);
     for (const sp of this.levels) if (sp) for (const l of sp) {
       for (const m of l.meshes) { m.count = l.n; m.visible = l.n > 0; }
-      for (const a of [l.matrix, l.base, l.tint]) { a.clearUpdateRanges(); a.addUpdateRange(0, l.n * a.itemSize); a.needsUpdate = true; }
+      if (l.n) for (const a of [l.matrix, l.base, l.tint]) { a.clearUpdateRanges(); a.addUpdateRange(0, l.n * a.itemSize); a.needsUpdate = true; }
     }
     this.city.shadowDirty = true;
   }
@@ -194,6 +194,13 @@ export class Trees {
 
   update(dt, simDt) {
     this.shrubs.update();
+    // from the street the shadow map ends well inside NEAR_R: thousands of distant trees need not be drawn into it
+    const far = this.city.viewDist > 110;
+    if (far !== this._farShadows) {
+      this._farShadows = far;
+      for (const sp of this.levels) if (sp) for (const m of sp[2].meshes) m.castShadow = far;
+      this.city.shadowDirty = true;
+    }
     let dirty = false;
     if (this.falling.length) {
       for (const t of this.falling) {
