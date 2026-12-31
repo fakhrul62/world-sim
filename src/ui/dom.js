@@ -69,6 +69,13 @@ export function icon(name, size = 16) {
   return s;
 }
 
+/** The one column under the top bars that every top-centre panel lives in, so they stack and never overlap. */
+export function topStack() {
+  let el = document.querySelector('.top-stack');
+  if (!el) document.getElementById('ui').appendChild(el = h('div', { class: 'top-stack' }));
+  return el;
+}
+
 export const fmtNum = (n) => {
   if (n == null || Number.isNaN(n)) return '–';
   if (n >= 1e9) return (n / 1e9).toFixed(2) + ' B';

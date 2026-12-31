@@ -99,6 +99,10 @@ Emit these when you own the cause; listen (defensively) when you care:
   returns an item (`hidden`, `quat`, fields are editable, then `markDirty()`); `update()` each frame; `near(x, z, r)`.
   USE THIS for anything small and numerous (thousands across the patch, only the nearest drawn).
 
+- `bodywork.js` + `clearcoat.js`: vehicle geometry kit (lofted shells, patches that follow the skin, wheels) and the paint / glass /
+  chrome material. `vehicleGeometry(kind, { lod, wheels, driver })` in `vehicles.js` builds a kind at detail 0 (close up), 1 or 2 (far).
+- `foliage.js`: tree and shrub models (three levels of detail) and the leaf material, using the atlas in `public/textures/foliage`.
+
 Weather textures (64x64 over the patch, u east, v south): `city.weatherTex` RGBA = rain (0..1 = 0..300 mm/h),
 cloud shadow, wetness, flood silt. `city.windTex` RG = local wind (x, z) encoded `v / 160 + 0.5`.
 
@@ -129,7 +133,7 @@ cloud shadow, wetness, flood silt. `city.windTex` RG = local wind (x, z) encoded
 - **props** (`city.props`): `topple(x, z, radius, dirX, dirZ, chance)`, `setPower(x, z, radius, on)`.
 - **app**: `app.on / app.emit` (`selection`, `cityEnter`, `cityLeave`, `cityReset`), `app.setSelection(sel)`, `app.city`,
   `app.controls` (`flyTo`, `cur`, `target`), `app.clock`, `app.extraTools`, `app.toolExtras`, `app.inspectorExtras`
-  (see the comment at the top of `setupTools` in `src/ui/tools.js`), `registerIcon(name, svg)` from `src/ui/dom.js`.
+  (see the comment at the top of `setupTools` in `src/ui/tools.js`), `registerIcon(name, svg)` and `topStack()` (append every top-centre panel to it, so none overlap) from `src/ui/dom.js`.
 
 ## Rendering rules (these are verified to work here; stay inside them)
 

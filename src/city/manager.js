@@ -1,6 +1,6 @@
 // Decides when and where a simulated city patch exists, and shows loading progress.
 import * as THREE from 'three/webgpu';
-import { h, icon } from '../ui/dom.js';
+import { h, icon, topStack } from '../ui/dom.js';
 import { City } from './city.js';
 import { haversine, vec3ToLL } from '../core/geo.js';
 
@@ -8,12 +8,11 @@ const ENTER_ALT = 3.4;         // km: below this the area under the camera comes
 const SHOW_ALT = 28;           // km: above this the city patch is hidden (map tiles take over)
 
 export function setupCity(app) {
-  const ui = document.getElementById('ui');
   const bar = h('i');
   const msg = h('span', {}, '');
   const toast = h('div', { class: 'city-toast panel', style: { display: 'none' } }, h('div', { class: 'row' }, icon('bolt', 15), msg), h('div', { class: 'boot-bar' }, bar));
   const pill = h('button', { class: 'city-pill panel', style: { display: 'none' }, onclick: () => enter(app.controls.cur.lat, app.controls.cur.lon) }, icon('bolt', 15), h('span', {}, 'Simulate this area'));
-  ui.append(toast, pill);
+  topStack().append(toast, pill);
 
   app.scene.fog = new THREE.FogExp2(0x9fb4d0, 0);
   app.city = null;

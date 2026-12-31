@@ -18,27 +18,64 @@ export function initUI(app) {
 
   // ---------------------------------------------------------------- top left: brand + search
   const results = h('div', { class: 'search-results panel', style: { display: 'none' } });
+  // local countries and cities show at once; streets, neighbourhoods and addresses follow from app.geocode
+  let geo = { q: '', list: [], note: '' }, geoAbort = null, geoTimer = 0, enterWaiting = false;
   const input = h('input', {
-    class: 'search-input', placeholder: 'Search a country or city…', spellcheck: false,
-    oninput: () => renderResults(app.search(input.value)),
+    class: 'search-input', placeholder: 'Search any place…', spellcheck: false,
+    oninput: () => lookUp(),
     onkeydown: (e) => {
-      if (e.key === 'Enter') { const first = app.search(input.value)[0]; if (first) choose(first); }
-      if (e.key === 'Escape') { input.blur(); results.style.display = 'none'; }
+      if (e.key === 'Enter') { const first = found()[0]; if (first) choose(first); else enterWaiting = !!geoAbort; }
+      if (e.key === 'Escape') { input.blur(); closeSearch(); }
       e.stopPropagation();
     },
-    onfocus: () => renderResults(app.search(input.value)),
+    onfocus: () => lookUp(),
   });
+  function stopLookUp() { clearTimeout(geoTimer); geoAbort?.abort(); geoAbort = null; enterWaiting = false; }
+  function closeSearch() { stopLookUp(); results.style.display = 'none'; }
   const choose = (r) => {
-    results.style.display = 'none';
+    closeSearch();
     input.value = '';
     input.blur();
     app.setSelection(r.sel(), { fly: true });
   };
-  function renderResults(list) {
-    results.replaceChildren(...list.map((r) => h('button', { class: 'search-item', onclick: () => choose(r) }, h('span', {}, r.label), h('span', { class: 'dim' }, r.sub))));
-    results.style.display = list.length ? '' : 'none';
+  function lookUp() {
+    const q = input.value.trim();
+    stopLookUp();
+    if (q !== geo.q || geo.note) {
+      geo = { q, list: [], note: '' };
+      if (q.length >= 3) {
+        const ac = geoAbort = new AbortController();
+        geo.note = 'Searching streets & neighbourhoods…';
+        geoTimer = setTimeout(async () => {
+          let list = [], note = '';
+          try { list = await app.geocode(q, ac.signal); } catch (err) {
+            if (!ac.signal.aborted) { console.warn('place search failed', err); note = 'Online place search is unavailable right now'; }
+          }
+          if (ac.signal.aborted) return;
+          geoAbort = null;
+          geo = { q, list, note };
+          renderResults();
+          if (enterWaiting) { enterWaiting = false; if (found()[0]) choose(found()[0]); }
+        }, 300);
+      }
+    }
+    renderResults();
   }
-  document.addEventListener('pointerdown', (e) => { if (!topLeft.contains(e.target)) results.style.display = 'none'; });
+  function found() {
+    const local = app.search(input.value);
+    // countries and cities already listed locally are not repeated
+    const online = geo.list.filter((g) => g.kind !== 'Country' && !(g.kind === 'City' && local.some((l) => l.label === g.label && g.sub.endsWith(l.sub))));
+    return [...local, ...online];
+  }
+  function renderResults() {
+    const list = found();
+    const note = geo.note || (geo.q.length >= 3 && !list.length ? 'No places found' : '');
+    results.replaceChildren(
+      ...list.map((r) => h('button', { class: 'search-item', title: [r.label, r.sub].filter(Boolean).join(', '), onclick: () => choose(r) }, h('span', {}, r.label), h('span', { class: 'dim' }, r.sub))),
+      ...(note ? [h('div', { class: 'search-note dim' }, note)] : []));
+    results.style.display = list.length || note ? '' : 'none';
+  }
+  document.addEventListener('pointerdown', (e) => { if (!topLeft.contains(e.target)) closeSearch(); });
 
   const crumbs = h('div', { class: 'crumbs' });
   const topLeft = h('div', { class: 'top-left' },

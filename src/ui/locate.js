@@ -5,7 +5,7 @@
 // sends it anywhere is the "Look up my address" action, which says so.
 import * as THREE from 'three/webgpu';
 import { vec4 } from 'three/tsl';
-import { h, icon } from './dom.js';
+import { h, icon, topStack } from './dom.js';
 import { R, llToVec3, haversine, wrapLon } from '../core/geo.js';
 import { reverseGeocode, llToLocal } from './places.js';
 
@@ -28,7 +28,7 @@ export function parseLatLon(text) {
 export function setupLocate(app) {
   const root = document.getElementById('ui');
   const toast = h('div', { class: 'city-toast panel locate-toast', style: { display: 'none' } });
-  root.appendChild(toast);
+  topStack().appendChild(toast);
   let toastTimer = 0;
   const say = (text, ms = 5000, extra = null) => {
     toast.replaceChildren(h('div', { class: 'row' }, icon('locate', 15), h('span', {}, text)));

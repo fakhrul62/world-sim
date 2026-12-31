@@ -2,6 +2,7 @@
 import { distanceForBox } from '../earth/borders.js';
 import { fmtNum } from '../ui/dom.js';
 import { fmtAlt } from './geo.js';
+import { getJSON, nominatim } from '../ui/places.js';
 
 export function setupSelection(app) {
   const { controls, borders, satellites, labels, camera } = app;
@@ -71,6 +72,19 @@ export function setupSelection(app) {
         ] : [],
       };
     }
+    if (sel.type === 'place') {                        // a geocoded neighbourhood, street or address
+      const p = sel.items[0];
+      const country = borders.countryAt(p.lat, p.lon);
+      return {
+        kicker: p.kind, title: p.name,
+        rows: [['Address', p.address || '–'], ['Coordinates', `${Math.abs(p.lat).toFixed(4)}°${p.lat >= 0 ? 'N' : 'S'}, ${Math.abs(p.lon).toFixed(4)}°${p.lon >= 0 ? 'E' : 'W'}`]],
+        actions: [{ label: 'Simulate this area', icon: 'bolt', primary: true, onClick: () => app.enterCity(p.lat, p.lon) }],
+        crumbs: country ? [
+          { label: country.continent, onClick: () => app.setSelection(continentSel(country.continent), { fly: true }) },
+          { label: country.name, onClick: () => app.setSelection(countrySel(country), { fly: true }) },
+        ] : [],
+      };
+    }
     if (sel.type === 'satellite') {
       const i = sel.index;
       const base = satellites.info(i);
@@ -90,6 +104,7 @@ export function setupSelection(app) {
   app.flyToSelection = (sel) => {
     if (!sel) return;
     if (sel.type === 'city') { const c = sel.items[0]; controls.flyTo({ lat: c.lat, lon: c.lon, dist: 14 }); return; }
+    if (sel.type === 'place') { const p = sel.items[0]; controls.flyTo({ lat: p.lat, lon: p.lon, dist: 1.4, tilt: 0.75 }); return; }
     if (sel.type === 'satellite') return;
     const b = sel.bbox;
     if (!b) return;
@@ -201,5 +216,38 @@ export function setupSelection(app) {
       if (++n > 40) break;
     }
     return out.sort((a, b) => b.score - a.score).slice(0, 9);
+  };
+
+  // ---- worldwide neighbourhood / street / address search (OpenStreetMap data, no key) ----
+  const placeResult = (name, parts, kind, lat, lon) => {
+    const address = [...new Set(parts)].filter((x) => x && x !== name).join(', ');
+    kind = kind.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+    return { label: name, sub: address, kind, sel: () => ({ type: 'place', name, items: [{ name, address, kind, lat, lon }] }) };
+  };
+  const searchPhoton = async (q, signal) => {
+    // lang=en also matters for ranking: without it "mirpur-1, dhaka" returns only nearby colleges
+    const j = await getJSON(`https://photon.komoot.io/api/?limit=6&lang=en&q=${encodeURIComponent(q)}`, signal, 6000);
+    return j.features.map(({ properties: p, geometry: { coordinates: [lon, lat] } }) => {
+      const street = [p.housenumber, p.street].filter(Boolean).join(' ');
+      return placeResult(p.name || street || p.city || q, [street, p.locality, p.district, p.city, p.state, p.country], p.osm_value === 'yes' ? p.osm_key : p.osm_value, lat, lon);
+    });
+  };
+  const searchNominatim = async (q, signal) => {
+    const j = await nominatim(`search?format=json&limit=6&q=${encodeURIComponent(q)}`, signal);
+    return j.map((r) => {
+      const parts = r.display_name.split(', ');
+      return placeResult(r.name || parts[0], parts, r.addresstype || r.type, +r.lat, +r.lon);
+    });
+  };
+  /** Same result shape as app.search, from the network. Nominatim is asked only when Photon fails or finds nothing. */
+  app.geocode = async (q, signal) => {
+    let list = [];
+    try { list = await searchPhoton(q, signal); } catch (err) {
+      if (signal?.aborted) throw err;
+      console.warn('Photon search failed, trying Nominatim', err);
+    }
+    if (!list.length) list = await searchNominatim(q, signal);
+    const seen = new Set();
+    return list.filter((r) => { const k = r.label + '|' + r.sub; return !seen.has(k) && seen.add(k); });
   };
 }

@@ -35,7 +35,7 @@ export function llToLocal(city, lat, lon, out = { x: 0, z: 0 }) {
 
 // ---- network helpers ---------------------------------------------------------------------------------
 
-async function getJSON(url, signal, timeout = 20000) {
+export async function getJSON(url, signal, timeout = 20000) {
   const ac = new AbortController();
   const stop = () => ac.abort();
   const timer = setTimeout(stop, timeout);
@@ -89,10 +89,23 @@ export function realWorldLinks(lat, lon, scale = 'point') {
   return out;
 }
 
-// ---- Nominatim reverse geocoding (shared with locate.js) -------------------------------------------
+// ---- Nominatim (address lookup, shared with locate.js; search fallback in core/select.js) -----------
+
+let geoChain = Promise.resolve(), geoLast = 0;
+/** One Nominatim request. All of them queue here: its usage policy allows one per second for the whole app. */
+export function nominatim(pathAndQuery, signal) {
+  geoChain = geoChain.catch(() => {}).then(async () => {
+    signal?.throwIfAborted();
+    const wait = geoLast + 1100 - Date.now();
+    if (wait > 0) await sleep(wait);
+    signal?.throwIfAborted();
+    geoLast = Date.now();
+    return getJSON('https://nominatim.openstreetmap.org/' + pathAndQuery + '&accept-language=en', signal);
+  });
+  return geoChain;
+}
 
 const geoCache = new Map();
-let geoChain = Promise.resolve(), geoLast = 0;
 const geoKey = (lat, lon) => (+lat).toFixed(5) + ',' + (+lon).toFixed(5);
 
 /** Address already looked up for this spot in this session (a promise), or null. Never talks to the network. */
@@ -107,15 +120,10 @@ export function reverseGeocode(lat, lon) {
   const key = geoKey(lat, lon);
   let p = geoCache.get(key);
   if (p) return p;
-  p = geoChain.catch(() => {}).then(async () => {
-    const wait = geoLast + 1100 - Date.now();
-    if (wait > 0) await sleep(wait);
-    geoLast = Date.now();
-    const j = await getJSON(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${f6(lat)}&lon=${f6(lon)}&zoom=18&addressdetails=1&accept-language=en`);
+  p = nominatim(`reverse?format=jsonv2&lat=${f6(lat)}&lon=${f6(lon)}&zoom=18&addressdetails=1`).then((j) => {
     if (!j || j.error || !j.display_name) throw new Error(j?.error || 'no address here');
     return { name: j.display_name, address: j.address || {} };
   });
-  geoChain = p;
   geoCache.set(key, p);
   p.catch(() => { if (geoCache.get(key) === p) geoCache.delete(key); });
   if (geoCache.size > 200) geoCache.delete(geoCache.keys().next().value);
@@ -222,7 +230,7 @@ export function setupPlaces(app) {
         return local(p.x, p.z);
       }
       case 'me': { const me = app.myLocation; return me ? { lat: me.lat, lon: me.lon, scale: 'point', me: true } : null; }
-      case 'city': { const c = sel.items?.[0]; return c && Number.isFinite(c.lat) && Number.isFinite(c.lon) ? { lat: c.lat, lon: c.lon, scale: 'city' } : null; }
+      case 'place': case 'city': { const c = sel.items?.[0]; return c && Number.isFinite(c.lat) && Number.isFinite(c.lon) ? { lat: c.lat, lon: c.lon, scale: 'city' } : null; }
       case 'country': case 'region': {
         const it = sel.items?.[0], b = sel.bbox || it?.bbox;
         let lat, lon;

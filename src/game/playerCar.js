@@ -3,28 +3,21 @@
 //
 // Heading h points along (sin h, cos h); steering, yaw rate and lateral speed are positive to the left.
 import * as THREE from 'three/webgpu';
-import { attribute, dot, float, mix, normalView, positionViewDirection, pow, abs, uniform, uv, vec3, vec4, smoothstep } from 'three/tsl';
-import { VEHICLES, vehicleGeometry, lightGeometry } from '../city/vehicles.js';
+import { attribute, uniform, uv, vec4, smoothstep } from 'three/tsl';
+import { VEHICLES, vehicleGeometry, wheelGeometry, lightGeometry } from '../city/vehicles.js';
+import { clearcoat } from '../city/lib/clearcoat.js';
 import { groundAt, wallAt, outline, toBox } from './world.js';
 
 const H = 1 / 120;                     // physics step (s)
 const GRIP = 11;                       // sideways acceleration the tyres hold (m/s²)
 const TWO_WHEELS = new Set(['moto']);
-const OPEN = { moto: { z: -0.18, y: 0.8 }, rickshaw: { z: 0.2, y: 0.95 } };    // the rider is in full view: seat position
+const OPEN = { moto: { z: -0.18, y: 0.8 }, rickshaw: { z: 0.06, y: 0.94 } };    // the rider is in full view: seat position
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const ease = (dt, k) => 1 - Math.exp(-dt * k);
 
 // ---- shared look -----------------------------------------------------------------------------
 
 const uSky = uniform(new THREE.Color(0.6, 0.72, 0.9)), uNight = uniform(0);
-
-function glossy(props, spec = 0.35, shine = 96) {
-  const m = new THREE.MeshPhongNodeMaterial(props);
-  const fres = pow(abs(dot(normalView, positionViewDirection)).oneMinus().clamp(0, 1), float(2.8));
-  m.specularNode = mix(vec3(spec), uSky.mul(0.95).add(0.25), fres);
-  m.shininessNode = float(shine);
-  return m;
-}
 
 /** Soft dark patch that grounds a body on the street. */
 export function contactShadow(w, l, strength = 0.55) {
@@ -34,38 +27,6 @@ export function contactShadow(w, l, strength = 0.55) {
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, l).rotateX(-Math.PI / 2), m);
   mesh.renderOrder = 2;
   return mesh;
-}
-
-/** One wheel, axis along x: bevelled tyre, dished rim and five spokes on the outer face (+x). */
-function wheelGeometry(r, w) {
-  const pos = [], col = [], idx = [];
-  const N = 28, hw = w / 2, rim = r * 0.66;
-  const TYRE = [0.03, 0.03, 0.033], RIM = [0.66, 0.68, 0.72], WELL = [0.09, 0.09, 0.1];
-  const lathe = (prof, c) => {
-    const base = pos.length / 3;
-    for (let i = 0; i <= N; i++) { const a = (i / N) * Math.PI * 2; for (const [x, q] of prof) { pos.push(x, Math.sin(a) * q, Math.cos(a) * q); col.push(...c); } }
-    const m = prof.length;
-    for (let i = 0; i < N; i++) for (let k = 0; k + 1 < m; k++) { const a = base + i * m + k, b = a + m; idx.push(a, a + 1, b, b, a + 1, b + 1); }
-  };
-  lathe([[-hw, rim], [-hw, r * 0.93], [-hw * 0.78, r]], TYRE);
-  lathe([[-hw * 0.78, r], [hw * 0.78, r]], TYRE);
-  lathe([[hw * 0.78, r], [hw, r * 0.93], [hw, rim]], TYRE);
-  lathe([[hw, rim], [hw * 0.9, rim * 0.9]], RIM);
-  lathe([[hw * 0.9, rim * 0.9], [hw * 0.25, rim * 0.86], [hw * 0.25, 0]], WELL);
-  lathe([[-hw * 0.6, 0], [-hw, rim]], WELL);
-  lathe([[hw * 0.7, r * 0.15], [hw * 0.92, r * 0.13], [hw * 0.95, 0]], RIM);
-  for (let s = 0; s < 5; s++) {
-    const a = (s / 5) * Math.PI * 2, c = Math.cos(a), n = Math.sin(a), t0 = r * 0.075, t1 = r * 0.05, base = pos.length / 3;
-    for (const x of [hw * 0.86, hw * 0.4]) for (const [q, t] of [[r * 0.1, t0], [r * 0.1, -t0], [rim * 0.94, -t1], [rim * 0.94, t1]]) { pos.push(x, n * q + c * t, c * q - n * t); col.push(...RIM); }
-    for (const f of [[0, 1, 2, 3], [7, 6, 5, 4], [0, 3, 7, 4], [2, 1, 5, 6]]) idx.push(base + f[0], base + f[1], base + f[2], base + f[0], base + f[2], base + f[3]);
-  }
-  let g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.setIndex(idx);
-  g = g.toNonIndexed();                // flat facets keep the bevel and the spokes crisp
-  g.computeVertexNormals();
-  return g;
 }
 
 let nextId = 1;
@@ -93,28 +54,25 @@ export class PlayerCar {
 
   _build(color) {
     const geo = vehicleGeometry(this.kind, { wheels: false, driver: false });
-    // white panels take the paint; glass, lamps and trim keep their own colour
-    const c = geo.attributes.color;
-    for (let i = 0; i < c.count; i++) if (c.getX(i) > 0.995 && c.getZ(i) > 0.995) c.setXYZ(i, color.r, color.g, color.b);
+    const paint = clearcoat({ sky: uSky, night: uNight, paint: uniform(color.clone()) });
 
     this.object = new THREE.Group();
     this.object.rotation.order = 'YXZ';
     this.body = new THREE.Group();                                 // sways on its springs, the wheels do not
     this.body.rotation.order = 'YXZ';
-    const mesh = new THREE.Mesh(geo, glossy({ vertexColors: true }));
+    const mesh = new THREE.Mesh(geo, paint);
     this.body.add(mesh);
     this.object.add(this.body);
 
-    const tyre = glossy({ vertexColors: true }, 0.2, 40);
     this.wheels = [];
     const axles = geo.userData.axles, front = axles.reduce((a, b) => (b.z > a.z ? b : a));
     const rear = axles.reduce((a, b) => (b.z < a.z ? b : a));
     this.base = front.z - rear.z;
     this.axleMid = (front.z + rear.z) / 2;
     for (const a of axles) {
-      const single = a.w < 0.3, tw = single ? Math.max(0.07, a.w) : Math.min(0.26, a.r * 0.6);
+      const single = a.w < 0.3, tw = a.tyre, geometry = wheelGeometry(a);
       for (const side of single ? [1] : [1, -1]) {
-        const steer = new THREE.Group(), wheel = new THREE.Mesh(wheelGeometry(a.r, tw), tyre);
+        const steer = new THREE.Group(), wheel = new THREE.Mesh(geometry, paint);
         steer.position.set(single ? 0 : side * (a.w / 2 - tw / 2), a.r, a.z);
         const flip = new THREE.Group();
         flip.rotation.y = side < 0 ? Math.PI : 0;                  // spokes face outwards on both sides

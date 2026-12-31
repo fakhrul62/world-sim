@@ -1,151 +1,15 @@
 // Vegetation. Trees stand where the satellite photo is actually green (plus mapped woods and
-// parks). Three species shapes per climate, each with a detailed model near the camera and a
-// cheap one further away; every tree leans with the wind at its own position, loses leaves in
-// storms, can be uprooted, recoloured, resized, removed or planted.
+// parks). Three species shapes per climate (lib/foliage.js), each in three levels of detail; every tree
+// leans with the wind at its own position, loses leaves in storms, can be uprooted, recoloured, resized,
+// removed or planted.
 import * as THREE from 'three/webgpu';
-import { positionLocal, positionGeometry, instancedBufferAttribute, texture, uv, attribute, sin, time, vec3, clamp, length } from 'three/tsl';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ChunkedInstances } from './lib/chunked.js';
-import { canvasTexture } from './lib/textures.js';
-import { windAt } from './lib/surface.js';
+import { TREE_H, barkMaterial, foliageMaterial, shrubGeometry, treeModel } from './lib/foliage.js';
 
 const CELL = 30;
-const NEAR_R = 175;                 // metres around the view centre that get the detailed model
-const TREE_H = 7;                   // model height at scale 1
-
-const hashN = (x, y, z) => { const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; return s - Math.floor(s); };
-
-// ---- model building ------------------------------------------------------------------------
-
-function sink() { return { pos: [], nrm: [], col: [], uv: [], idx: [] }; }
-
-function push(S, g, color, shadeFn) {
-  const base = S.pos.length / 3, p = g.attributes.position, n = g.attributes.normal;
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    S.pos.push(x, y, z); S.nrm.push(n.getX(i), n.getY(i), n.getZ(i));
-    const k = shadeFn ? shadeFn(x, y, z, n.getX(i), n.getY(i), n.getZ(i)) : 1;
-    S.col.push(color[0] * k, color[1] * k, color[2] * k);
-    S.uv.push(Math.atan2(z, x) / 6.283 * 3 + y * 0.11, y * 0.34 + (x + z) * 0.07);
-  }
-  for (let i = 0; i < g.index.count; i++) S.idx.push(base + g.index.getX(i));
-}
-
-/** An irregular mass of leaves: a noise-displaced, welded icosphere. */
-function leafMass(S, cx, cy, cz, r, sy, detail, tone) {
-  let g = new THREE.IcosahedronGeometry(1, detail);
-  g = mergeVertices(g.deleteAttribute('uv').deleteAttribute('normal'));
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    const k = 0.78 + 0.44 * hashN(Math.round(x * 3) + cx, Math.round(y * 3) + cy, Math.round(z * 3) + cz);
-    p.setXYZ(i, cx + x * r * k, cy + y * r * sy * k, cz + z * r * k);
-  }
-  g.computeVertexNormals();
-  // darker underside and interior, lighter crown: reads as depth without extra lighting
-  push(S, g, [tone, tone, tone], (x, y, z, nx, ny) => 0.5 + 0.5 * (ny * 0.5 + 0.5) + 0.12 * (hashN(x, y, z) - 0.5));
-}
-
-function limb(S, x0, y0, z0, x1, y1, z1, r0, r1, sides) {
-  const g = new THREE.CylinderGeometry(r1, r0, 1, sides, 1, true);
-  const d = new THREE.Vector3(x1 - x0, y1 - y0, z1 - z0), len = d.length();
-  g.scale(1, len, 1);
-  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()));
-  g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-  push(S, g, [0.36, 0.27, 0.2]);
-}
-
-function finish(S) {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(S.pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(S.nrm, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(S.col, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(S.uv, 2));
-  g.setIndex(S.idx);
-  return g;
-}
-
-/** Spreading broadleaf (rain tree, mango, oak): short trunk, forked limbs, wide layered crown. */
-function broadleaf(near) {
-  const S = sink();
-  if (near) {
-    limb(S, 0, 0, 0, 0.1, 2.9, 0, 0.3, 0.2, 6);
-    const masses = [[1.7, 4.6, 0.3, 2.3], [-1.5, 4.4, -0.9, 2.1], [0.2, 4.9, 1.7, 2.0], [-0.3, 6.0, -0.2, 2.2], [0.6, 4.2, -1.9, 1.8]];
-    for (const [x, y, z] of masses.slice(0, 4)) limb(S, 0.1, 2.7, 0, x * 0.75, y - 0.6, z * 0.75, 0.15, 0.07, 4);
-    masses.forEach(([x, y, z, r], i) => leafMass(S, x, y, z, r, 0.72, 1, 0.92 + (i % 3) * 0.06));
-  } else {
-    limb(S, 0, 0, 0, 0, 3.2, 0, 0.3, 0.18, 3);
-    leafMass(S, 0.3, 4.5, 0, 3.0, 0.68, 0, 0.95);
-    leafMass(S, -0.6, 5.5, 0.4, 2.0, 0.7, 0, 1.05);
-  }
-  return finish(S);
-}
-
-/** Tall, narrower tree (neem, eucalyptus, poplar) or, in cold climates, a conifer. */
-function tall(near, conifer) {
-  const S = sink();
-  limb(S, 0, 0, 0, 0, near ? 4.2 : 3.6, 0, 0.24, 0.13, near ? 6 : 3);
-  if (conifer) {
-    const tiers = near ? [[2.2, 3.4, 3.0], [1.7, 3.0, 4.8], [1.1, 2.6, 6.4]] : [[2.0, 4.2, 3.6], [1.2, 3.2, 5.8]];
-    for (const [r, h, y] of tiers) {
-      let g = new THREE.ConeGeometry(r, h, near ? 9 : 5, 1, true);
-      g = mergeVertices(g.deleteAttribute('uv').deleteAttribute('normal'));
-      g.translate(0, y, 0); g.computeVertexNormals();
-      push(S, g, [0.8, 0.9, 0.85], (x, yy, z, nx, ny) => 0.6 + 0.4 * (ny * 0.5 + 0.5));
-    }
-  } else if (near) {
-    [[0.3, 4.4, 0.2, 1.7], [-0.4, 5.8, -0.3, 1.6], [0.2, 7.2, 0.1, 1.3], [0.9, 5.2, -0.8, 1.2]].forEach(([x, y, z, r], i) => leafMass(S, x, y, z, r, 0.95, 1, 0.9 + (i % 2) * 0.1));
-  } else {
-    leafMass(S, 0, 4.6, 0, 1.9, 1.05, 0, 0.93);
-    leafMass(S, 0.1, 6.6, 0, 1.4, 1.0, 0, 1.03);
-  }
-  return finish(S);
-}
-
-/** Palm (coconut / betel / date): slender curved trunk and a crown of arching fronds. */
-function palm(near) {
-  const S = sink();
-  const segs = near ? 5 : 2, H = 7.2;
-  for (let i = 0; i < segs; i++) {
-    const t0 = i / segs, t1 = (i + 1) / segs;
-    limb(S, t0 * t0 * 0.9, t0 * H, 0, t1 * t1 * 0.9, t1 * H, 0, 0.2 - t0 * 0.07, 0.2 - t1 * 0.07, near ? 5 : 3);
-  }
-  const fronds = near ? 10 : 5, cx = 0.9, cy = H;
-  for (let f = 0; f < fronds; f++) {
-    const a = (f / fronds) * 6.283 + 0.3, droop = 0.5 + 0.5 * hashN(f, 1, 2), L = 3.4, steps = near ? 4 : 2;
-    const base = S.pos.length / 3;
-    for (let k = 0; k <= steps; k++) {
-      const t = k / steps, r = t * L, y = cy + Math.sin(t * 2.4) * 0.9 - t * t * (1.6 + droop);
-      const w = (1 - t * 0.85) * 0.42;
-      const px = cx + Math.cos(a) * r, pz = Math.sin(a) * r, sx = -Math.sin(a) * w, sz = Math.cos(a) * w;
-      for (const s of [-1, 1]) {
-        S.pos.push(px + sx * s, y - 0.12 * Math.abs(s), pz + sz * s); S.nrm.push(0, 1, 0);
-        const c = 0.75 + 0.25 * t; S.col.push(c * 0.85, c, c * 0.8); S.uv.push(t * 2, s * 0.5 + 0.5);
-      }
-      if (k) { const v = base + k * 2; S.idx.push(v - 2, v - 1, v, v - 1, v + 1, v); }
-    }
-  }
-  return finish(S);
-}
-
-function shrub() {
-  const S = sink();
-  leafMass(S, 0, 0.55, 0, 0.9, 0.7, 0, 0.9);
-  leafMass(S, 0.6, 0.45, 0.3, 0.6, 0.7, 0, 1.0);
-  return finish(S);
-}
-
-const leafTexture = () => canvasTexture(256, (g, S) => {
-  g.fillStyle = '#5c7a45'; g.fillRect(0, 0, S, S);
-  for (let i = 0; i < 2600; i++) {
-    const l = 30 + Math.random() * 38, h = 82 + Math.random() * 46;
-    g.fillStyle = `hsla(${h},${38 + Math.random() * 28}%,${l}%,0.85)`;
-    g.beginPath();
-    g.ellipse(Math.random() * S, Math.random() * S, 3 + Math.random() * 5, 1.5 + Math.random() * 2.5, Math.random() * 3.14, 0, 6.283);
-    g.fill();
-  }
-  for (let i = 0; i < 500; i++) { g.fillStyle = 'rgba(10,22,8,0.5)'; g.fillRect(Math.random() * S, Math.random() * S, 2 + Math.random() * 4, 2 + Math.random() * 4); }
-});
+const HERO_R = 40, NEAR_R = 180;    // metres around the view centre that get the finest and the detailed models
+// natural leaf colours (linear), blended with what the satellite saw
+const LEAF = { broadleaf: [0.064, 0.102, 0.029], tall: [0.078, 0.112, 0.036], conifer: [0.036, 0.064, 0.029], palm: [0.076, 0.11, 0.03] };
 
 // ---- the system -----------------------------------------------------------------------------
 
@@ -155,6 +19,7 @@ export class Trees {
     const q = this.tier = city.app.quality.tier;
     this.capacity = q === 'low' ? 3000 : q === 'medium' ? 6000 : q === 'high' ? 11000 : 16000;
     this.nearCap = q === 'low' ? 220 : q === 'medium' ? 420 : q === 'high' ? 700 : 1000;
+    this.heroCap = q === 'low' ? 8 : q === 'medium' ? 20 : q === 'high' ? 44 : 90;
     this.list = [];
     this.grid = new Map();
     this.stats = { total: 0, fallen: 0, stripped: 0 };
@@ -168,46 +33,30 @@ export class Trees {
     // species mix: [broadleaf, tall, palm]
     this.mix = this.climate === 'tropical' ? [0.6, 0.24, 0.16] : this.climate === 'temperate' ? [0.7, 0.3, 0] : [0.3, 0.7, 0];
 
-    this.leafTex = leafTexture();
-    const material = (doubleSide) => {
-      const m = new THREE.MeshLambertNodeMaterial({ vertexColors: true, side: doubleSide ? THREE.DoubleSide : THREE.FrontSide });
-      m.colorNode = attribute('color', 'vec3').mul(texture(this.leafTex, uv()).rgb.mul(1.9));
-      return m;
-    };
+    this.species = ['broadleaf', conifer ? 'conifer' : 'tall', this.mix[2] ? 'palm' : null];
     const cap = this.capacity + 2400;                          // room for trees planted later
-    const mkMesh = (geo, n, dbl) => {
-      const mesh = new THREE.InstancedMesh(geo, material(dbl), n);
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      // per-instance (x, y, z, scale) of the tree's base, so the shader knows each vertex's height on ITS tree
-      const inst = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4).setUsage(THREE.DynamicDrawUsage);
-      const I = instancedBufferAttribute(inst, 'vec4');
-      // positionLocal is already instance-transformed (city metres); sway is applied in world axes
-      const hn = clamp(positionLocal.y.sub(I.y).div(I.w.mul(TREE_H)), 0.0, 1.3);
-      const w = windAt(city, I.xz);
-      const speed = length(w);
-      const lean = clamp(speed.mul(0.05), 0.0, 2.4).mul(I.w);
-      const dir = w.div(speed.max(0.5));
-      const phase = I.x.mul(0.37).add(I.z.mul(0.23));
-      const gust = sin(time.mul(1.7).add(phase)).mul(0.35).add(0.75);
-      const flutter = sin(time.mul(7.0).add(positionGeometry.x.mul(3.0)).add(positionGeometry.z.mul(2.3)).add(phase)).mul(clamp(speed.mul(0.012), 0.0, 0.5));
-      const bend = hn.mul(hn).mul(lean).mul(gust).add(flutter.mul(hn));
-      mesh.material.positionNode = positionLocal.add(vec3(dir.x.mul(bend), bend.mul(bend).mul(-0.12), dir.y.mul(bend)));
-      mesh.userData.inst = inst;
-      mesh.castShadow = true;
-      mesh.frustumCulled = false;
-      mesh.count = 0;
-      mesh.setColorAt(0, new THREE.Color(1, 1, 1));
-      city.group.add(mesh);
-      return mesh;
-    };
-    // species: 0 broadleaf, 1 tall / conifer, 2 palm
-    this.farMeshes = [mkMesh(broadleaf(false), cap, false), mkMesh(tall(false, conifer), cap, false), this.mix[2] ? mkMesh(palm(false), Math.ceil(cap * 0.3), true) : null];
-    this.nearMeshes = [mkMesh(broadleaf(true), this.nearCap, false), mkMesh(tall(true, conifer), this.nearCap, false), this.mix[2] ? mkMesh(palm(true), Math.ceil(this.nearCap * 0.5), true) : null];
+    const leaves = foliageMaterial(city), bark = barkMaterial(city);
+    // levels[species][detail] = the instanced meshes of that model; they share their per-tree data:
+    // tint, and base = (x, y, z, scale) of the foot, so the shader knows each vertex's height on ITS tree
+    this.levels = this.species.map((name, sp) => name && [this.heroCap, this.nearCap, sp === 2 ? Math.ceil(cap * 0.3) : cap].map((n, lod) => {
+      const dyn = (k) => new THREE.InstancedBufferAttribute(new Float32Array(n * k), k).setUsage(THREE.DynamicDrawUsage);
+      const matrix = dyn(16), base = dyn(4), tint = dyn(3), model = treeModel(name, lod);
+      const meshes = Object.entries(model).map(([part, geo]) => {
+        geo.setAttribute('base', base);
+        if (part === 'leaf') geo.setAttribute('tint', tint);
+        const mesh = new THREE.InstancedMesh(geo, part === 'leaf' ? leaves : bark, n);
+        mesh.instanceMatrix = matrix;
+        mesh.castShadow = true;
+        mesh.frustumCulled = false;
+        mesh.count = 0;
+        city.group.add(mesh);
+        return mesh;
+      });
+      return { meshes, matrix, base, tint, cap: n, n: 0 };
+    }));
 
     // understory: shrubs and hedges, drawn only close to the camera
-    const sm = new THREE.MeshLambertNodeMaterial({ vertexColors: true });
-    sm.colorNode = attribute('color', 'vec3').mul(texture(this.leafTex, uv()).rgb.mul(1.8));
-    this.shrubs = new ChunkedInstances(city, { geometry: shrub(), material: sm, cell: 48, radius: 200, max: q === 'low' ? 700 : q === 'medium' ? 1500 : 3000, hideAbove: 700 });
+    this.shrubs = new ChunkedInstances(city, { geometry: shrubGeometry(), material: foliageMaterial(city, { still: true }), cell: 48, radius: 200, max: q === 'low' ? 700 : q === 'medium' ? 1500 : 3000, hideAbove: 700 });
 
     this._plant();
     this._partition(true);
@@ -261,7 +110,7 @@ export class Trees {
     for (const c of cand) if (Math.random() < keep) this.add(c[0], c[1], [c[2], c[3], c[4]], false, c[5]);
     const c = new THREE.Color();
     for (const [x, z, r, gg, b] of bushes) {
-      c.setRGB(r, gg, b, THREE.SRGBColorSpace).lerp(new THREE.Color(0.16, 0.33, 0.1), 0.6);
+      leafColor(c, 'broadleaf', [r, gg, b]);
       const s = 0.7 + Math.random() * 0.9;
       this.shrubs.add(x, city.heightAt(x, z), z, Math.random() * 6.28, s, s * (0.7 + Math.random() * 0.6), s, c.clone());
     }
@@ -270,11 +119,9 @@ export class Trees {
   add(x, z, photo = null, upload = true, room = 12) {
     if (this.list.length >= this.capacity + 2400) return null;
     const c = new THREE.Color();
-    if (photo) c.setRGB(photo[0], photo[1], photo[2], THREE.SRGBColorSpace).lerp(new THREE.Color(0.2, 0.36, 0.13), 0.6);
-    else c.setRGB(0.2, 0.36, 0.13);
-    c.offsetHSL((Math.random() - 0.5) * 0.05, 0, (Math.random() - 0.5) * 0.08);
     let r = Math.random(), sp = r < this.mix[0] ? 0 : r < this.mix[0] + this.mix[1] ? 1 : 2;
-    if (sp === 2 && !this.farMeshes[2]) sp = 0;
+    if (!this.species[sp]) sp = 0;
+    leafColor(c, this.species[sp], photo);
     // bigger where there is room to spread, smaller squeezed between buildings
     const s = (sp === 2 ? 1.1 : 0.75) + Math.random() * (room > 9 ? 1.05 : 0.5);
     const t = {
@@ -293,38 +140,42 @@ export class Trees {
 
   // ---- drawing --------------------------------------------------------------------------------
 
-  /** Split trees between the detailed and the cheap meshes and rewrite the instance buffers. */
+  /** Sort trees into levels of detail, nearest first, and rewrite the instance buffers. */
   _partition(force = false) {
-    const f = this.city.focus;
-    if (!force && Math.hypot(f.x - this._focus.x, f.z - this._focus.z) < 40) return;
+    const f = this.city.focus, alt = this.city.camAlt;
+    if (!force && Math.hypot(f.x - this._focus.x, f.z - this._focus.z) < (alt < 80 ? 18 : 40)) return;
     this._focus.x = f.x; this._focus.z = f.z;
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), qy = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3();
-    const up = new THREE.Vector3(0, 1, 0), ax = new THREE.Vector3();
-    const nN = [0, 0, 0], nF = [0, 0, 0];
-    const useNear = this.city.camAlt < 1400;
+    for (const sp of this.levels) if (sp) for (const l of sp) l.n = 0;
+    const near = this._near ??= [];
+    near.length = 0;
     for (const t of this.list) {
       if (t.removed) continue;
-      const d = Math.hypot(t.x - f.x, t.z - f.z);
-      let mesh = null, i = 0;
-      const nm = this.nearMeshes[t.species];
-      if (useNear && d < NEAR_R && nm && nN[t.species] < nm.instanceMatrix.count) { mesh = nm; i = nN[t.species]++; }
-      else { mesh = this.farMeshes[t.species]; if (nF[t.species] >= mesh.instanceMatrix.count) continue; i = nF[t.species]++; }
-      qy.setFromAxisAngle(up, t.rot);
-      if (t.tilt > 0) q.setFromAxisAngle(ax.set(t.fz, 0, -t.fx).normalize(), t.tilt).multiply(qy); else q.copy(qy);
-      const leaf = 1 - t.strip * 0.3;
-      m.compose(p.set(t.x, t.y - 0.15, t.z), q, sc.set(t.sx * leaf, t.s, t.sx * leaf));
-      m.toArray(mesh.instanceMatrix.array, i * 16);
-      const a = mesh.userData.inst.array;
-      a[i * 4] = t.x; a[i * 4 + 1] = t.y; a[i * 4 + 2] = t.z; a[i * 4 + 3] = t.fallen ? 1e4 : t.s;        // a felled tree no longer sways
-      const c = mesh.instanceColor.array;
-      c[i * 3] = t.color.r; c[i * 3 + 1] = t.color.g; c[i * 3 + 2] = t.color.b;
+      t.dist = Math.hypot(t.x - f.x, t.z - f.z);
+      if (alt < 1400 && t.dist < NEAR_R) near.push(t); else this._put(t, 2);
     }
-    for (let s = 0; s < 3; s++) for (const [mesh, n] of [[this.nearMeshes[s], nN[s]], [this.farMeshes[s], nF[s]]]) {
-      if (!mesh) continue;
-      mesh.count = n;
-      mesh.instanceMatrix.needsUpdate = true; mesh.userData.inst.needsUpdate = true; mesh.instanceColor.needsUpdate = true;
+    near.sort((a, b) => a.dist - b.dist);
+    for (const t of near) this._put(t, t.dist < HERO_R && alt < 150 ? 0 : 1);
+    for (const sp of this.levels) if (sp) for (const l of sp) {
+      for (const m of l.meshes) { m.count = l.n; m.visible = l.n > 0; }
+      for (const a of [l.matrix, l.base, l.tint]) { a.clearUpdateRanges(); a.addUpdateRange(0, l.n * a.itemSize); a.needsUpdate = true; }
     }
     this.city.shadowDirty = true;
+  }
+
+  /** Append a tree to a level of detail, or to the next simpler one that has room. */
+  _put(t, lod) {
+    const sp = this.levels[t.species];
+    while (lod < 2 && sp[lod].n >= sp[lod].cap) lod++;
+    const l = sp[lod], i = l.n;
+    if (i >= l.cap) return;
+    l.n++;
+    _qy.setFromAxisAngle(_up, t.rot);
+    if (t.tilt > 0) _q.setFromAxisAngle(_ax.set(t.fz, 0, -t.fx).normalize(), t.tilt).multiply(_qy); else _q.copy(_qy);
+    const leaf = 1 - t.strip * 0.3;
+    _m.compose(_p.set(t.x, t.y - 0.05, t.z), _q, _sc.set(t.sx * leaf, t.s, t.sx * leaf)).toArray(l.matrix.array, i * 16);
+    const a = l.base.array, c = l.tint.array;
+    a[i * 4] = t.x; a[i * 4 + 1] = t.y; a[i * 4 + 2] = t.z; a[i * 4 + 3] = t.fallen ? 1e4 : t.s;        // a felled tree no longer sways
+    c[i * 3] = t.color.r; c[i * 3 + 1] = t.color.g; c[i * 3 + 2] = t.color.b;
   }
 
   _upload() { this._partition(true); }
@@ -413,8 +264,17 @@ export class Trees {
     this._partition(true);
   }
 
-  dispose() { this.leafTex.dispose(); this.shrubs.dispose(); }
+  dispose() { this.shrubs.dispose(); }
 }
 
-const _bare = new THREE.Color(0.34, 0.27, 0.16);
+const _bare = new THREE.Color(0.13, 0.095, 0.05);
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _qy = new THREE.Quaternion(), _p = new THREE.Vector3(), _sc = new THREE.Vector3(), _ax = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _photo = new THREE.Color();
+
+/** Leaf colour of one plant: its species, nudged towards the satellite photo and varied a little. */
+function leafColor(c, species, photo) {
+  c.setRGB(...LEAF[species]);
+  if (photo) c.lerp(_photo.setRGB(photo[0], photo[1], photo[2], THREE.SRGBColorSpace), 0.22);
+  c.g = Math.max(c.g, c.r * 1.25);                       // grey roofs in the photo must not make grey trees
+  return c.offsetHSL((Math.random() - 0.5) * 0.045, (Math.random() - 0.5) * 0.08, 0).multiplyScalar(0.82 + Math.random() * 0.4);
+}
 const _tmp = [];

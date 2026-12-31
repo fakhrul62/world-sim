@@ -6,7 +6,7 @@ import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { R, DEG, llToVec3, vec3ToLL } from '../core/geo.js';
-import { h, icon } from '../ui/dom.js';
+import { h, icon, topStack } from '../ui/dom.js';
 
 const KEY_STORAGE = 'ws.google3d.key';
 const MAX_CONCURRENT = 8;
@@ -98,7 +98,6 @@ function unpackTileBuffer(buf) {
 }
 
 export function setupPhotogrammetry(app) {
-  const root = document.getElementById('ui');
   const { scene, camera, controls } = app;
 
   const tilesGroup = new THREE.Group();
@@ -177,7 +176,7 @@ export function setupPhotogrammetry(app) {
     h('div', { class: 'row', style: { marginTop: '8px', gap: '6px' } },
       h('button', { class: 'btn', onclick: () => unload() }, icon('close', 14), 'Disable 3D Tiles')),
     statusEl);
-  root.appendChild(modal);
+  topStack().appendChild(modal);
 
   // Add "3D Photo" button right into the existing top-center .live-bar
   const photoBtn = h('button', {

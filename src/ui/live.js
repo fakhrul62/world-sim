@@ -1,10 +1,10 @@
 // Live real-world data overlays: Open-Meteo weather, USGS 24h earthquakes, OpenSky flights.
 import * as THREE from 'three/webgpu';
-import { h } from './dom.js';
+import { h, topStack } from './dom.js';
 import { R, llToVec3 } from '../core/geo.js';
 
 export function setupLiveData(app) {
-  const root = document.getElementById('ui');
+  const root = topStack();
   const { scene, controls } = app;
 
   const badge = h('div', { class: 'live-badge panel', style: { display: 'none' } });

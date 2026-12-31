@@ -1,6 +1,6 @@
 // Interactive compass, camera presets, street-walk, follow-cam, and canvas video recorder.
 import * as THREE from 'three/webgpu';
-import { h } from './dom.js';
+import { h, topStack } from './dom.js';
 import { DEG, vec3ToLL } from '../core/geo.js';
 
 export function setupCameraUI(app) {
@@ -97,7 +97,7 @@ export function setupCameraUI(app) {
     title: 'Click to stop following',
     onclick: () => { controls.setFollow(null); syncFollow(); },
   }, 'Following — click to release');
-  root.appendChild(followPill);
+  topStack().appendChild(followPill);
 
   function syncFollow() {
     followPill.style.display = controls.followFn ? '' : 'none';

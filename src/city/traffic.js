@@ -2,9 +2,10 @@
 // Intelligent Driver Model, so queues, shockwaves and spill-back jams emerge on their own.
 // Routes use live travel times, so a jam or a closed road pushes traffic onto other streets.
 import * as THREE from 'three/webgpu';
-import { attribute, vec3, vec4, float, uv, smoothstep, normalView, positionViewDirection, dot, pow, abs, mix as tslMix } from 'three/tsl';
+import { attribute, vec4, uv, smoothstep } from 'three/tsl';
 import { Roads } from './roads.js';
 import { VEHICLES, vehicleGeometry, lightGeometry, fleetMix } from './vehicles.js';
+import { clearcoat } from './lib/clearcoat.js';
 import { boxDistance, toBox } from '../game/world.js';
 
 const TYPES = VEHICLES;
@@ -34,31 +35,41 @@ export class Traffic {
     const mix = fleetMix(country);
     this.kinds = Object.entries(mix).map(([kind, p]) => ({ kind, p }));
 
-    // ---- GPU: one instanced mesh per vehicle type ------------------------------------------
+    // ---- GPU: per vehicle type one instanced mesh for each level of detail ---------------------
+    // [metres, vehicles] of the close-up models and of the mid-distance ones; the rest is drawn simplified
+    this.lod = { low: [[20, 4], [120, 24]], medium: [[26, 6], [180, 40]], high: [[42, 14], [200, 70]], ultra: [[60, 24], [240, 110]] }[q];
     this.meshes = {};
-    // Glossy clearcoat automotive paint + Fresnel sky reflection
-    const mat = new THREE.MeshPhongNodeMaterial({ vertexColors: true });
-    const fres = pow(abs(dot(normalView, positionViewDirection)).oneMinus().clamp(0, 1), float(2.8));
-    mat.specularNode = tslMix(vec3(0.35), city.uSky.mul(0.95).add(0.25), fres);
-    mat.shininessNode = float(96.0);
+    this._close = [];
+    this._frustum = new THREE.Frustum(); this._proj = new THREE.Matrix4(); this._ball = new THREE.Sphere();
+    const mat = clearcoat({ sky: city.uSky, night: city.uNight, paint: attribute('paint', 'vec3'), motion: attribute('motion', 'vec3') });
     const lmat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
     lmat.colorNode = vec4(attribute('color', 'vec3').mul(city.uNight).mul(0.55), 1.0);
+    const instanced = (geo, material, n) => {
+      const mesh = new THREE.InstancedMesh(geo, material, n);
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.frustumCulled = false; mesh.visible = false; mesh.count = 0;
+      city.group.add(mesh);
+      return mesh;
+    };
     for (const { kind, p } of this.kinds) {
       const cap = Math.ceil(this.capacity * p * 1.35) + 8;
-      const mesh = new THREE.InstancedMesh(vehicleGeometry(kind), mat, cap);
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      mesh.instanceMatrix.array.fill(0);
-      mesh.setColorAt(0, new THREE.Color(1, 1, 1));
-      mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      const lights = new THREE.InstancedMesh(lightGeometry(TYPES[kind].len, TYPES[kind].w), lmat, cap);
-      lights.instanceMatrix = mesh.instanceMatrix;
-      lights.frustumCulled = false;
+      const levels = [this.lod[0][1], this.lod[1][1], cap].map((n, lod) => {
+        n = Math.min(n, cap);
+        const geo = vehicleGeometry(kind, { lod });
+        for (const name of ['paint', 'motion']) geo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage));
+        const mesh = instanced(geo, mat, n);
+        mesh.receiveShadow = true;
+        return mesh;
+      });
+      const lights = instanced(lightGeometry(TYPES[kind].len, TYPES[kind].w), lmat, cap);
       lights.renderOrder = 5;
-      lights.visible = false;
-      city.group.add(mesh, lights);
-      this.meshes[kind] = { mesh, lights, cap, free: Array.from({ length: cap }, (_, i) => cap - 1 - i), slots: new Array(cap).fill(null) };
+      this.meshes[kind] = { levels, lights, cap, used: 0 };
     }
+    // a soft dark patch under each car nearby: moving things cast no real shadow
+    const smat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    smat.colorNode = vec4(0, 0, 0, smoothstep(0.0, 1.0, uv().sub(0.5).abs().mul(2).sub(0.5).max(0).mul(2).length()).oneMinus().mul(0.62));
+    this.blobs = instanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), smat, this.lod[0][1] + this.lod[1][1]);
+    this.blobs.renderOrder = 2;
 
     this.setDemand();
     this._seed();
@@ -85,27 +96,23 @@ export class Traffic {
   _newCar() {
     const kind = this._pickKind();
     const m = this.meshes[kind];
-    if (!m.free.length) return null;
+    if (m.used >= m.cap) return null;
     const t = TYPES[kind];
     const car = {
-      kind, slot: m.free.pop(), len: t.len, w: t.w, vmax: t.vmax, accel: t.a * (0.85 + Math.random() * 0.3),
+      kind, len: t.len, w: t.w, vmax: t.vmax, accel: t.a * (0.85 + Math.random() * 0.3),
       v0f: 0.82 + Math.random() * 0.36, edge: null, lane: 0, s: 0, v: 0, route: [], ri: -1, dest: null,
-      state: 'drive', waited: 0, reroute: 10 + Math.random() * 35, stamp: 0, hint: 0, x: 0, y: 0, z: 0, head: 0,
+      state: 'drive', waited: 0, reroute: 10 + Math.random() * 35, stamp: 0, hint: 0, x: 0, y: 0, z: 0, head: 0, odo: 0, dist: 0,
       color: new THREE.Color(t.palette[(Math.random() * t.palette.length) | 0]), custom: false, trips: 0, born: this.t,
     };
-    m.slots[car.slot] = car;
-    m.mesh.setColorAt(car.slot, car.color);
-    m.mesh.instanceColor.needsUpdate = true;
+    m.used++;
     this.cars.push(car);
     return car;
   }
 
   remove(car) {
+    if (car.state === 'gone') return;
     this._unlink(car);
-    const m = this.meshes[car.kind];
-    m.slots[car.slot] = null;
-    m.mesh.instanceMatrix.array.fill(0, car.slot * 16, car.slot * 16 + 16);
-    m.free.push(car.slot);
+    this.meshes[car.kind].used--;
     const i = this.cars.indexOf(car);
     if (i >= 0) { this.cars[i] = this.cars[this.cars.length - 1]; this.cars.pop(); }
     car.state = 'gone';
@@ -255,7 +262,7 @@ export class Traffic {
       for (let k = 0; k < steps; k++) this._step(h);
       this._lag = 0;
     }
-    this._render();
+    this._render(simDt);
     this._statT += dt;
     if (this._statT > 0.5) { this._statT = 0; this._stats(); }
   }
@@ -413,34 +420,66 @@ export class Traffic {
 
   // ---- drawing -----------------------------------------------------------------------------
 
-  _render() {
-    const city = this.city, P = { x: 0, z: 0, dx: 1, dz: 0, i: 0 };
-    const night = city.uNight.value > 0.06, lag = this._lag || 0;
-    for (const k in this.meshes) this.meshes[k].lights.visible = night;
+  _render(simDt) {
+    const city = this.city, P = { x: 0, z: 0, dx: 1, dz: 0, i: 0 }, cam = city.cam, view = city.app.camera;
+    const night = city.uNight.value > 0.06, lag = this._lag || 0, close = this._close, ball = this._ball;
+    this._proj.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse).multiply(city.group.matrixWorld);
+    this._frustum.setFromProjectionMatrix(this._proj, view.coordinateSystem, view.reversedDepth);
+    for (const k in this.meshes) { const m = this.meshes[k]; m.lights.count = 0; for (const l of m.levels) l.count = 0; }
+    this.blobs.count = 0;
+    close.length = 0;
+    const [, [midR]] = this.lod;
     for (const car of this.cars) {
-      if (car.state === 'held') continue;
       const e = car.edge;
-      if (!e) continue;
-      Roads.pointOn(e.pts, e.cum, Math.max(0, Math.min(e.len, car.s + car.v * lag) - car.len / 2), P, car.hint);
-      car.hint = P.i;
-      const off = e.laneOff[car.lane];
-      car.x = P.x - P.dz * off; car.z = P.z + P.dx * off;
-      car.y = city.heightAt(car.x, car.z) + 0.1 + (e.seg.rank + 1) * 0.02;
-      // ease the heading so cars turn rather than snap at corners
-      const target = Math.atan2(P.dx, P.dz);
-      let d = target - car.head;
-      d = Math.atan2(Math.sin(d), Math.cos(d));
-      car.head += d * 0.35;
-      this._write(car, car.roll ? 0.6 : 0, car.roll || 0);
+      if (car.state !== 'held') {
+        if (!e) continue;
+        Roads.pointOn(e.pts, e.cum, Math.max(0, Math.min(e.len, car.s + car.v * lag) - car.len / 2), P, car.hint);
+        car.hint = P.i;
+        const off = e.laneOff[car.lane];
+        car.x = P.x - P.dz * off; car.z = P.z + P.dx * off;
+        car.y = city.heightAt(car.x, car.z) + 0.1 + (e.seg.rank + 1) * 0.02;
+        // ease the heading so cars turn rather than snap at corners
+        const target = Math.atan2(P.dx, P.dz);
+        let d = target - car.head;
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        car.head += d * 0.35;
+        car.odo = (car.odo + car.v * simDt) % 1000;
+      }
+      car.dist = Math.hypot(car.x - cam.x, car.y - cam.y, car.z - cam.z);
+      // generous margin: the camera still moves after this
+      ball.center.set(car.x, car.y + 1, car.z); ball.radius = car.len + 4 + car.dist * 0.08;
+      if (!this._frustum.intersectsSphere(ball)) continue;
+      if (car.dist < midR) close.push(car); else this._draw(car, 2);
+      if (night) { const l = this.meshes[car.kind].lights; if (l.count < l.instanceMatrix.count) this._matrix(l.instanceMatrix.array, l.count++, car); }
     }
-    for (const k in this.meshes) this.meshes[k].mesh.instanceMatrix.needsUpdate = true;
+    // the nearest get the finest models
+    close.sort(byDistance);
+    const [[nearR, nearN], [, midN]] = this.lod;
+    for (let i = 0; i < close.length; i++) this._draw(close[i], i < nearN && close[i].dist < nearR ? 0 : i < nearN + midN ? 1 : 2);
+    for (const k in this.meshes) { const m = this.meshes[k]; for (const l of m.levels) flush(l); flush(m.lights); }
+    flush(this.blobs);
   }
 
-  _write(car, lift = 0, roll = 0) {
-    const a = this.meshes[car.kind].mesh.instanceMatrix.array, o = car.slot * 16;
-    const c = Math.cos(car.head), s = Math.sin(car.head);
+  /** Append a car to the instances of a level of detail (or the next simpler one that has room). */
+  _draw(car, lod) {
+    const { levels } = this.meshes[car.kind];
+    while (lod < 2 && levels[lod].count >= levels[lod].instanceMatrix.count) lod++;
+    const mesh = levels[lod], i = mesh.count;
+    if (i >= mesh.instanceMatrix.count) return;
+    mesh.count++;
+    this._matrix(mesh.instanceMatrix.array, i, car);
+    const { paint, motion } = mesh.geometry.attributes, o = i * 3, c = car.color;
+    paint.array[o] = c.r; paint.array[o + 1] = c.g; paint.array[o + 2] = c.b;
+    motion.array[o] = Math.cos(car.head); motion.array[o + 1] = Math.sin(car.head); motion.array[o + 2] = car.roll ? 0 : car.odo;
+    const b = this.blobs;
+    if (lod < 2 && car.state !== 'held' && !car.roll && b.count < b.instanceMatrix.count) this._matrix(b.instanceMatrix.array, b.count++, car, car.w * 1.3, car.len * 1.12);
+  }
+
+  /** Write a car's transform into slot i of a matrix array; sx, sz stretch the model. */
+  _matrix(a, i, car, sx = 1, sz = 1) {
+    const o = i * 16, c = Math.cos(car.head), s = Math.sin(car.head), roll = car.roll || 0;
     if (!roll) {
-      a[o] = c; a[o + 1] = 0; a[o + 2] = -s; a[o + 3] = 0;
+      a[o] = c * sx; a[o + 1] = 0; a[o + 2] = -s * sx; a[o + 3] = 0;
       a[o + 4] = 0; a[o + 5] = 1; a[o + 6] = 0; a[o + 7] = 0;
     } else {
       // rolled onto its side / roof
@@ -448,8 +487,8 @@ export class Traffic {
       a[o] = c * cr; a[o + 1] = sr; a[o + 2] = -s * cr; a[o + 3] = 0;
       a[o + 4] = -c * sr; a[o + 5] = cr; a[o + 6] = s * sr; a[o + 7] = 0;
     }
-    a[o + 8] = s; a[o + 9] = 0; a[o + 10] = c; a[o + 11] = 0;
-    a[o + 12] = car.x; a[o + 13] = car.y + lift; a[o + 14] = car.z; a[o + 15] = 1;
+    a[o + 8] = s * sz; a[o + 9] = 0; a[o + 10] = c * sz; a[o + 11] = 0;
+    a[o + 12] = car.x; a[o + 13] = car.y + (car.state === 'held' ? 3.2 : roll ? 0.6 : 0); a[o + 14] = car.z; a[o + 15] = 1;
   }
 
   _stats() {
@@ -531,21 +570,15 @@ export class Traffic {
   take(car) {
     const { kind, x, y, z, head, v } = car, color = car.color.clone();
     this.remove(car);
-    this.meshes[kind].mesh.instanceMatrix.needsUpdate = true;
     return { kind, color, x, y, z, head, v };
   }
 
-  setColor(car, color) {
-    car.color.copy(color);
-    const m = this.meshes[car.kind].mesh;
-    m.setColorAt(car.slot, color);
-    m.instanceColor.needsUpdate = true;
-  }
+  setColor(car, color) { car.color.copy(color); }
 
   /** Lift a vehicle out of traffic (the grab tool). */
   hold(car) { this._unlink(car); car.state = 'held'; car.v = 0; }
 
-  moveHeld(car, x, y, z) { car.x = x; car.y = y; car.z = z; this._write(car, 3.2); this.meshes[car.kind].mesh.instanceMatrix.needsUpdate = true; }
+  moveHeld(car, x, y, z) { car.x = x; car.y = y; car.z = z; }
 
   /** Put a held vehicle back on the nearest street. Returns false when there is no room. */
   drop(car, x, z, frozen = false) {
@@ -587,3 +620,12 @@ export class Traffic {
   dispose() {}
 }
 const _box = {};
+const byDistance = (a, b) => a.dist - b.dist;
+
+/** Send the instances written this frame to the GPU; an empty mesh costs no draw call. */
+function flush(mesh) {
+  mesh.visible = mesh.count > 0;
+  if (!mesh.visible) return;
+  const { paint, motion } = mesh.geometry.attributes;
+  for (const a of [mesh.instanceMatrix, paint, motion]) if (a) { a.clearUpdateRanges(); a.addUpdateRange(0, mesh.count * a.itemSize); a.needsUpdate = true; }
+}
