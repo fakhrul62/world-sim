@@ -1,7 +1,8 @@
 // The ground of a city patch: satellite photo download + the terrain mesh that wears it.
 //
-// From far away the ground is the photo. Close to the camera the photo is only ~1 m per pixel, so the
-// material keeps its local colour and adds real surface detail chosen by a material class map.
+// From high up the ground is the photo. Lower down the photo keeps its local colour and gets real surface detail
+// chosen by a material class map. At street level the photo is gone: scanned paving, grass and soil take over
+// (uStreet), because a photo taken from above only shows smeared roofs, cars and shadows from there.
 //
 // API for other modules (city.groundSys):
 //   classAt(x, z)             -> 'paved' | 'grass' | 'soil' | 'water' at a local position (metres)
@@ -15,7 +16,7 @@
 //   baseZoom                  tile zoom of the base photo (17 or 18)
 //
 // Texture lookups per ground pixel (this is the most expensive shader of the app, keep it that way):
-// low 5, medium 7, high / ultra 12, plus the shadow filter.
+// low 5, medium 10, high / ultra 15, plus the shadow filter.
 import * as THREE from 'three/webgpu';
 import {
   texture, uv, vec2, vec3, float, uniform, positionLocal, normalLocal, normalView, positionViewDirection, transformNormalToView,
@@ -24,6 +25,7 @@ import {
 import { DEG, lonToTile, latToTile, clamp } from '../core/geo.js';
 import { DEM_N } from './city.js';
 import { weatherSurface } from './lib/surface.js';
+import { pbr, smoothNoise } from './lib/textures.js';
 
 const IMG_URL = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
 const mppAt = (lat, z) => (156543.03392 * Math.cos(lat * DEG)) / 2 ** z;   // metres per tile pixel
@@ -269,6 +271,7 @@ export class Ground {
     this.patchTex = null;
     this.uPatch = uniform(new THREE.Vector3(0, 0, 600));   // centre x, centre z, size (m) of the sharp patch
     this.uPatchOn = uniform(0);
+    this.uStreet = uniform(0);         // 1 = camera at street level (scanned materials) .. 0 = high up (photo)
     this._patch = null; this._job = null; this._fail = null;
     this._tick = 0; this._lastStart = -1e9; this._fx = 1e9; this._fz = 1e9;
   }
@@ -546,7 +549,12 @@ export class Ground {
     const veg = cls.g.mul(grey.mul(0.8).oneMinus()).add(green.mul(cls.g.oneMinus())).mul(water.oneMinus()).clamp(0.0, 1.0);
     const soil = min(cls.b.mul(green.oneMinus()).mul(grey.mul(0.6).oneMinus()), veg.add(water).oneMinus()).max(0.0);
     const paved = veg.add(soil).add(water).oneMinus().clamp(0.0, 1.0);
-    const wts = vec3(paved, veg, soil);
+    // at street level only the class map counts; noise frays its soft edges into tufts and bare patches
+    const street = this.uStreet.mul(smoothstep(500.0, 950.0, dist).oneMinus());
+    const fray = texture(smoothNoise(), xz.div(11.0));
+    const cw = max(vec3(cls.r, cls.g, cls.b).add(vec3(0.0, fray.g.sub(0.5), fray.r.sub(0.5)).mul(vec3(cls.r, cls.g, cls.b).mul(vec3(cls.r, cls.g, cls.b).oneMinus()).mul(4.0)).mul(0.7)), 0.0);
+    const cs = cw.mul(cw).mul(cw), sharpen = cs.div(cs.x.add(cs.y).add(cs.z).add(1e-4)).mul(water.oneMinus());
+    const wts = mix(vec3(paved, veg, soil), sharpen, street);
 
     // surface detail: brightness of real materials relative to their mean, so the photo keeps its colour
     const uv1 = xz.div(low ? 26.0 : TILE_FINE);
@@ -568,16 +576,16 @@ export class Ground {
       dev = dev.add(dot(dUltra.rgb.sub(0.502), wts).mul(smoothstep(8.0, 48.0, dist).oneMinus().mul(1.9)));
     }
     // the photo's baked shadows fight the real ones up close: lift what is darker than its material should be
-    const floorL = paved.mul(0.075).add(veg.mul(0.035)).add(soil.mul(0.06));
+    const floorL = dot(wts, vec3(0.075, 0.035, 0.06));
     const lift = floorL.div(lum.add(0.004)).clamp(1.0, 2.0);
-    const flat = photo.mul(mix(float(1.0), lift, near.mul(0.8)));
+    const flat = mix(photo.mul(mix(float(1.0), lift, near.mul(0.8))), this._streetAlbedo(xz, wts, fray, water, low), street);
     // bright grains lean warm, dark ones cool, as sunlit and shaded bits of a real surface do
     // (the stacked repeats are limited so a dark leaf on a dark stain never punches a black hole)
-    const albedo = flat.mul(vec3(1.12, 1.0, 0.8).mul(dev.clamp(-0.6, 0.9).mul(near)).add(1.0)).max(0.0);
+    const albedo = flat.mul(vec3(1.12, 1.0, 0.8).mul(dev.clamp(-0.6, 0.9).mul(near).mul(low ? 1.0 : street.mul(0.65).oneMinus())).add(1.0)).max(0.0);
 
     // weather. Soil soaks up the most water and turns to dark mud.
-    const wetDark = paved.mul(0.3).add(veg.mul(0.2)).add(soil.mul(0.55)).add(water.mul(0.1));
-    const pools = paved.add(soil.mul(0.6)).add(veg.mul(0.12));
+    const wetDark = dot(wts, vec3(0.3, 0.2, 0.55)).add(water.mul(0.1));
+    const pools = dot(wts, vec3(1.0, 0.12, 0.6));
     // the shared puddles cost three more lookups, too much for this full-screen shader on small GPUs
     const s = weatherSurface(city, albedo, { wuv, puddles: big ? pools : 0, wetDark, gloss: 0.04 });
     let color = s.color, spec = s.specular, shin = s.shininess;
@@ -588,7 +596,7 @@ export class Ground {
       spec = spec.add(puddle.mul(0.6));
       shin = mix(shin, float(260.0), puddle);
     }
-    spec = spec.add(soil.mul(s.wet).mul(0.22)).add(water.mul(0.3));
+    spec = spec.add(wts.z.mul(s.wet).mul(0.22)).add(water.mul(0.3));
     shin = mix(shin, float(110.0), water);
 
     const mat = new THREE.MeshPhongNodeMaterial({ side: THREE.DoubleSide });
@@ -617,12 +625,28 @@ export class Ground {
     return mat;
   }
 
+  /** Colour of the scanned street-level materials: paving, grass, bare soil, and plain water where the map has some. */
+  _streetAlbedo(xz, wts, fray, water, low) {
+    const colour = [vec3(0.34, 0.325, 0.3), vec3(0.105, 0.155, 0.045), vec3(0.27, 0.2, 0.125)];       // means, linear
+    let c = colour[0].mul(wts.x).add(colour[1].mul(wts.y)).add(colour[2].mul(wts.z));
+    if (!low) {
+      // scan / its own mean x the colour above, so the three sit together whatever light they were taken in
+      const scan = (name, m, mean, k) => mix(vec3(1.0), texture(pbr(name, { normal: false }).map, xz.div(m)).rgb.div(vec3(...mean)).min(2.4), k);
+      c = colour[0].mul(scan('concrete_floor_01', 3.4, [0.184, 0.15, 0.101], 0.85)).mul(wts.x)
+        .add(colour[1].mul(scan('sparse_grass', 2.7, [0.079, 0.048, 0.0125], vec3(0.75, 0.9, 0.35))).mul(wts.y))
+        .add(colour[2].mul(scan('park_dirt', 3.1, [0.192, 0.129, 0.046], 0.8)).mul(wts.z));
+    }
+    // large soft patches keep the repeat from showing
+    return mix(c.mul(fray.g.sub(0.5).mul(0.55).add(1.0)), vec3(0.05, 0.085, 0.085), water);
+  }
+
   // ---- per frame -----------------------------------------------------------------------------
 
   /** Keeps the sharp patch under the view when the camera is low. Never blocks: all work is async. */
   update(dt) {
     if (this.disposed || !this.patchTex) return;
     const city = this.city;
+    this.uStreet.value = 1 - sstep(110, 380, city.camAlt);
     if (this._patch && this.uPatchOn.value < 1) this.uPatchOn.value = Math.min(1, this.uPatchOn.value + dt * 1.5);
     this._tick += dt;
     if (this._tick < 0.4) return;

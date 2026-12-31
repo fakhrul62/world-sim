@@ -18,6 +18,7 @@ export class GlobeControls {
     this.maxDist = 90000;
     this.orbitMode = false;
     this.walkMode = false;
+    this.externalCamera = false;            // the street game drives the camera: map input is off
     this.spinMode = false;
     this.followFn = null;                   // () => { lat, lon, heading? } | null
     this.pointers = new Map();              // active touch/pointer positions for multi-touch
@@ -137,6 +138,7 @@ export class GlobeControls {
     el.addEventListener('contextmenu', (e) => e.preventDefault());
 
     el.addEventListener('pointerdown', (e) => {
+      if (this.externalCamera) return;
       this._touch();
       el.setPointerCapture(e.pointerId);
       if (this.flying) this.stopFlight();
@@ -156,6 +158,7 @@ export class GlobeControls {
     });
 
     el.addEventListener('pointermove', (e) => {
+      if (this.externalCamera) return;
       if (this.pointers.has(e.pointerId)) {
         this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       }
@@ -209,6 +212,7 @@ export class GlobeControls {
 
     el.addEventListener('wheel', (e) => {
       e.preventDefault();
+      if (this.externalCamera) return;
       this._touch();
       if (this.flying) this.stopFlight();
       const delta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
@@ -228,6 +232,15 @@ export class GlobeControls {
     const [a, b] = [...this.pointers.values()];
     const dx = b.x - a.x, dy = b.y - a.y;
     return { mx: (a.x + b.x) * 0.5, my: (a.y + b.y) * 0.5, dist: Math.hypot(dx, dy), ang: Math.atan2(dy, dx) };
+  }
+
+  /** Hand camera and input to the street game (or take them back). */
+  setExternal(on) {
+    this.externalCamera = this.walkMode = !!on;
+    this.drag = this.pinch = null;
+    this.pointers.clear();
+    this.vel.lat = this.vel.lon = 0;
+    if (on) { this.stopFlight(); this.setFollow(null); this.spinMode = false; this.autoRotate = false; }
   }
 
   zoomBy(factor, clientX = null, clientY = null) {
@@ -283,8 +296,8 @@ export class GlobeControls {
           this.followFn = null;
         }
       }
-      // keyboard
-      if (this.keys.size) {
+      // keyboard (W A S D, F and the rest belong to the player while the street game runs)
+      if (this.keys.size && !this.externalCamera) {
         const k = this.keys;
         const sp = this.walkMode ? 0.012 * dt : c.dist * 0.9 * dt;
         let r = 0, f = 0;

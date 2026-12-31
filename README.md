@@ -35,7 +35,7 @@ Open http://localhost:5317. Chrome or Edge 121+ recommended (WebGPU).
 
 ## Close-up realism (second pass)
 
-- Buildings: facade styles (plaster apartments with balconies, exposed brick, commercial blocks, glass towers, weathered low-rise, tin sheds), ground-floor shop bands, parapets, roofs that switch from the satellite photo to a synthesised slab near the camera, staged storm damage, flood tide lines
+- Buildings: facade styles (plaster apartments with balconies, exposed brick, commercial blocks, glass towers, weathered low-rise, tin sheds), ground-floor shops, rooms with depth behind every window near the camera, 3D balconies, ledges, window frames and AC units, thick parapets, scanned concrete / tin / tile roofs, staged storm damage, flood tide lines
 - Rooftops: water tanks, stair heads, laundry, rebar stubs, dishes, AC units, by region
 - Real names on real buildings: shop, bank, school and mosque signs from OpenStreetMap, street-name plates, hoardings
 - Roads: scanned asphalt, worn markings, kerbs and footpaths, medians, crossings, live traffic signals, lamps, utility poles and wires

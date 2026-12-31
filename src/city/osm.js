@@ -9,7 +9,8 @@ const Z = 14;
 let templatePromise = null;
 
 function tileTemplate() {
-  templatePromise ??= fetch('https://tiles.openfreemap.org/planet').then((r) => r.json()).then((j) => j.tiles[0]);
+  templatePromise ??= fetch('https://tiles.openfreemap.org/planet').then((r) => r.json()).then((j) => j.tiles[0])
+    .catch((e) => { templatePromise = null; throw e; });          // a network hiccup must not block every later load
   return templatePromise;
 }
 

@@ -5,6 +5,7 @@ import * as THREE from 'three/webgpu';
 import { attribute, vec3, vec4, float, uv, smoothstep, normalView, positionViewDirection, dot, pow, abs, mix as tslMix } from 'three/tsl';
 import { Roads } from './roads.js';
 import { VEHICLES, vehicleGeometry, lightGeometry, fleetMix } from './vehicles.js';
+import { boxDistance, toBox } from '../game/world.js';
 
 const TYPES = VEHICLES;
 /** kind -> display name (used by the inspector). */
@@ -25,6 +26,8 @@ export class Traffic {
     this.t = 0;
     this.overlay = false;             // congestion colours on the road surface (a map-style overlay; off for realism)
     this.stats = { count: 0, avgKmh: 0, stopped: 0, entering: 0, arrived: 0, freeKmh: 0 };
+    /** Things on the street that are not traffic (the player, their cars): { x, z, head, len, w, vx, vz }. */
+    this.obstacles = [];
     this._acc = 0; this._statT = 0; this._tintT = 0; this._reroutes = 0;
 
     const country = city.app.borders.countryAt(city.lat, city.lon);
@@ -305,6 +308,14 @@ export class Traffic {
             }
           }
 
+          // someone on foot or a car left in the road
+          const ob = this.obstacles.length ? this._obstacleAhead(car) : null;
+          if (ob && ob.gap < gap) {
+            gap = ob.gap; dv = car.v - ob.v;
+            if (car.waited > 4 && this._changeLane(car)) { car.waited = 0; i--; continue; }
+            if (car.waited > 16 && this._uTurn(car)) { car.waited = 0; i--; continue; }
+          }
+
           // water on the road and storm winds slow everyone down; deep water stalls engines
           let v0 = Math.min(limit * car.v0f, car.vmax) * windSlow;
           if (flood) {
@@ -370,6 +381,34 @@ export class Traffic {
       // too many vehicles for the current demand: let those reaching an exit leave for good
       if (deficit < -20) this.pending = 0;
     }
+  }
+
+  /** Nearest obstacle in the strip of road this car is about to cover: { gap, v } or null. */
+  _obstacleAhead(car) {
+    const reach = 10 + car.v * 1.5 + (car.v * car.v) / (2 * B);
+    let best = null;
+    for (const o of this.obstacles) {
+      if (Math.abs(o.x - car.x) > reach + 14 || Math.abs(o.z - car.z) > reach + 14) continue;
+      const p = toBox(car, o.x, o.z, _box), a = o.head - car.head, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+      const along = (o.len * c + o.w * s) / 2, across = (o.len * s + o.w * c) / 2;
+      if (p.f < 0 || Math.abs(p.l) > across + car.w / 2 + 0.35) continue;
+      const gap = p.f - along - car.len / 2;
+      if (gap > reach || (best && gap >= best.gap)) continue;
+      best = { gap: Math.max(0, gap), v: o.vx * Math.sin(car.head) + o.vz * Math.cos(car.head) };
+    }
+    return best;
+  }
+
+  /** Move over to a neighbouring lane of the same street if there is room beside the car. */
+  _changeLane(car) {
+    const e = car.edge;
+    for (const lane of [car.lane - 1, car.lane + 1]) {
+      const arr = e.cars[lane];
+      if (!arr || arr.some((o) => o.s - o.len < car.s + 2 && car.s - car.len < o.s + 2)) continue;
+      this._unlink(car);
+      if (this._place(car, e, lane, car.s)) { car.nextLane = undefined; return true; }
+    }
+    return false;
   }
 
   // ---- drawing -----------------------------------------------------------------------------
@@ -471,6 +510,31 @@ export class Traffic {
     return best;
   }
 
+  /** Closest vehicle whose bodywork is within reach of a person at (x, z). */
+  nearestCar(x, z, reach = 3) {
+    let best = null, bd = reach;
+    for (const c of this.cars) {
+      if (Math.abs(c.x - x) > 12 || Math.abs(c.z - z) > 12 || !c.edge || c.state === 'wreck' || c.roll) continue;
+      const d = boxDistance(c, x, z);
+      if (d < bd) { bd = d; best = c; }
+    }
+    return best && { car: best, dist: bd };
+  }
+
+  /** Vehicles around a point, for collisions. */
+  carsNear(x, z, r, out = []) {
+    for (const c of this.cars) if (Math.abs(c.x - x) < r && Math.abs(c.z - z) < r && c.edge) out.push(c);
+    return out;
+  }
+
+  /** Take a vehicle out of the simulation for good and hand over what is needed to drive it. */
+  take(car) {
+    const { kind, x, y, z, head, v } = car, color = car.color.clone();
+    this.remove(car);
+    this.meshes[kind].mesh.instanceMatrix.needsUpdate = true;
+    return { kind, color, x, y, z, head, v };
+  }
+
   setColor(car, color) {
     car.color.copy(color);
     const m = this.meshes[car.kind].mesh;
@@ -522,3 +586,4 @@ export class Traffic {
 
   dispose() {}
 }
+const _box = {};

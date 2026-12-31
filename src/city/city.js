@@ -201,11 +201,14 @@ export class City {
       if (this.disposed) return;
     }
 
-    // hand the square over from the map tiles to the simulated ground
-    app.tiles.setCutout(this.origin, this.east, this.north, (half - 1.5) / 1000);
-    this.group.visible = true;
     this.ready = true;
     onProgress('Ready', 1);
+  }
+
+  /** Take the square over from the map tiles. Call it once the previous patch has been disposed. */
+  show() {
+    this.app.tiles.setCutout(this.origin, this.east, this.north, (this.half - 1.5) / 1000);
+    this.group.visible = this.shown = true;
   }
 
   // ---- per frame ---------------------------------------------------------------------
@@ -326,6 +329,7 @@ export class City {
     });
     this.photoTex?.dispose();
     this.weatherTex.dispose(); this.windTex.dispose();
+    if (!this.shown) return;             // never took over: the tiles and the fog belong to another patch
     U.overcast.value = 0; U.fogDensity.value = 0.012; U.fogColor.value.setRGB(0.62, 0.74, 0.92);
     this.app.tiles.setCutout(new THREE.Vector3(), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), 0);
   }

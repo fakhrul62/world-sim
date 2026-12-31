@@ -487,7 +487,7 @@ export class RealData {
     };
     if (name && !b.poi?.name) { b.poi = { name, cls: use || type, x: b.cx, z: b.cz }; st.names++; }
 
-    // a mapped wall colour is a real fact; the roof keeps the satellite photo
+    // a mapped wall colour is a real fact; the roof keeps its own covering
     const col = parseColour(b.tags.colour);
     if (col && !b.custom && B.setColor && intact) {
       try { B.setColor(b, col); st.colours++; touched = true; } catch { /* colour is optional */ }

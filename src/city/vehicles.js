@@ -85,9 +85,14 @@ function rider(B, z, y, shirt) {
   B.box(-0.26, -0.18, y + 0.2, y + 0.5, z + 0.1, z + 0.5, shirt); B.box(0.18, 0.26, y + 0.2, y + 0.5, z + 0.1, z + 0.5, shirt);
 }
 
-export function vehicleGeometry(kind) {
+/**
+ * Merged geometry of one vehicle. The drivable car leaves out the wheels (it spins and steers its own)
+ * and the baked-in rider; where the axles belong is listed in geometry.userData.axles as { z, r, w }.
+ */
+export function vehicleGeometry(kind, { wheels = true, driver = true } = {}) {
   const t = VEHICLES[kind], L = t.len, W = t.w, H = t.h, f = L / 2, r = -L / 2;
-  const B = builder();
+  const B = builder(), axles = [], drum = B.axle;
+  B.axle = (z, rad, w, sides) => { axles.push({ z, r: rad, w }); if (wheels) drum(z, rad, w, sides); };
   if (kind === 'car' || kind === 'suv') {
     const wr = kind === 'suv' ? 0.38 : 0.31, g = wr * 0.9, belt = g + (H - g) * 0.48;
     // lower body with bonnet and boot
@@ -143,7 +148,7 @@ export function vehicleGeometry(kind) {
     B.box(-0.03, 0.03, 0.34, 0.96, f - 0.48, f - 0.4, CHROME);                                         // front fork
     B.axle(f - 0.34, 0.33, 0.07, 12);
     B.box(-0.26, 0.26, 0.95, 1.0, f - 0.5, f - 0.42, CHROME);                                          // handlebar
-    rider(B, r + 1.5, 0.85, [0.75, 0.74, 0.7]);
+    if (driver) rider(B, r + 1.5, 0.85, [0.75, 0.74, 0.7]);
   } else {
     // motorbike with rider
     B.sweep([[r + 0.25, 0.35], [f - 0.35, 0.35], [f - 0.3, 0.85], [r + 0.2, 0.8]], 0.3, PAINT);
@@ -151,9 +156,11 @@ export function vehicleGeometry(kind) {
     B.box(-0.32, 0.32, 0.98, 1.03, f - 0.55, f - 0.48, CHROME);
     B.box(-0.07, 0.07, 0.78, 0.88, f - 0.3, f - 0.24, LAMP);
     B.box(-0.06, 0.06, 0.74, 0.82, r + 0.18, r + 0.24, TAIL);
-    rider(B, r + 0.85, 0.8, [0.2, 0.25, 0.35]);
+    if (driver) rider(B, r + 0.85, 0.8, [0.2, 0.25, 0.35]);
   }
-  return B.done();
+  const g = B.done();
+  g.userData.axles = axles;
+  return g;
 }
 
 /** Headlight pools + tail glow, drawn additively at night. */

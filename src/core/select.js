@@ -169,6 +169,7 @@ export function setupSelection(app) {
   };
 
   app.renderer.domElement.addEventListener('dblclick', (e) => {
+    if (controls.externalCamera) return;
     const g = controls.pickGround(e.clientX, e.clientY);
     if (!g) return;
     controls.flyTo({ lat: g.lat, lon: g.lon, dist: Math.max(controls.minDist * 4, controls.cur.dist * 0.3), heading: controls.cur.heading, tilt: controls.cur.tilt, duration: 1.1 });

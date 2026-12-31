@@ -172,6 +172,8 @@ export function initUI(app) {
   }
   window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    // while playing at street level Space jumps or pulls the handbrake; the clock keeps running
+    if (app.gtaWalk?.active) { if (e.code === 'Space' || e.key === '/') e.preventDefault(); return; }
     if (e.code === 'Space') { e.preventDefault(); togglePause(); }
     if (e.key === '/') { e.preventDefault(); input.focus(); }
     if (e.key === 'Escape') app.setSelection(null);

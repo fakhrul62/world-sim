@@ -440,6 +440,7 @@ export function setupPhotogrammetry(app) {
     if (city.buildings.roofs) city.buildings.roofs.visible = !hide;
     if (city.buildings.parapets) city.buildings.parapets.visible = !hide;
     if (city.buildings.roofCaps) city.buildings.roofCaps.visible = !hide;
+    if (city.facades) city.facades.hidden = hide;
   }
 
   app.frameHooks.push(() => {

@@ -19,10 +19,11 @@ export function setupCity(app) {
   app.city = null;
   app.citySpeed = 1;
   app.cityPlugins ??= [];
-  let loading = null, still = 0, lastLat = 0, lastLon = 0;
+  let loading = null, retryAt = 0, still = 0, lastLat = 0, lastLon = 0;
 
   async function enter(lat, lon, { fly = false, silent = false } = {}) {
     if (loading) return;
+    if (fly) app.gtaWalk?.setActive(false);
     if (fly) app.controls.flyTo({ lat, lon, dist: 1.6, tilt: 0.85 });
     const old = app.city;
     const city = new City(app, lat, lon);
@@ -36,8 +37,15 @@ export function setupCity(app) {
         msg.textContent = silent ? `Streaming next sector… ${Math.round(f * 100)}%` : text;
         bar.style.width = Math.round(f * 100) + '%';
       });
+      if (city.disposed) throw new Error('patch was dropped while loading');
+      // a player on the street (and the cars they left) step across into the new patch
+      const arrive = old && app.gtaWalk?.carry(old, city);
+      // the old patch gives the tile cutout back before the new one claims it; the other way round the
+      // cutout would end up at the Earth's centre and map tiles would show through the new ground
       if (old) { app.emit('cityLeave', old); old.dispose(); }
       app.city = city;
+      city.show();
+      arrive?.();
       // Inherit active Whole-Country Macro Simulation disasters seamlessly at street level
       const macro = app.countrySim?.stateAt?.(lat, lon);
       if (macro) {
@@ -50,7 +58,8 @@ export function setupCity(app) {
     } catch (err) {
       console.error('city load failed', err);
       msg.textContent = 'Could not load this area (network?)';
-      city.dispose();
+      if (app.city !== city) city.dispose();
+      retryAt = performance.now() + 10000;
       await new Promise((r) => setTimeout(r, 2200));
     }
     loading = null;
@@ -79,8 +88,15 @@ export function setupCity(app) {
     lastLat = c.lat; lastLon = c.lon;
     still = moved || app.controls.flying || app.controls.drag ? 0 : still + dt;
 
-    const wants = alt < ENTER_ALT && !inside && !loading && Math.abs(c.lat) < 84;
-    pill.style.display = wants && city?.touched ? '' : 'none';
+    // street game: fetch the next sector well before its player reaches the edge of this one
+    if (app.gtaWalk?.active) {
+      pill.style.display = 'none';
+      const next = !loading && !city?.touched && performance.now() > retryAt && app.gtaWalk.nextSector();
+      if (next) enter(next.lat, next.lon, { silent: true });
+    }
+
+    const wants = !app.gtaWalk?.active && alt < ENTER_ALT && !inside && !loading && Math.abs(c.lat) < 84;
+    if (!app.gtaWalk?.active) pill.style.display = wants && city?.touched ? '' : 'none';
     // Seamless border-free streaming: if already in an untouched city and crossing its edge, stream next sector silently
     if (wants && !(city?.touched) && (city?.ready ? still > 0.25 : still > 0.7)) {
       enter(c.lat, c.lon, { silent: !!city?.ready });

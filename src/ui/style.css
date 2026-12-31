@@ -234,6 +234,24 @@ a.btn { color: inherit; text-decoration: none; }
 .scen-bar { position: absolute; left: 12px; bottom: 162px; display: flex; align-items: center; gap: 5px; padding: 5px 9px; z-index: 3; }
 .live-bar { position: absolute; left: 50%; top: 56px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 4px 8px; z-index: 3; }
 .live-badge { position: absolute; left: 50%; top: 92px; transform: translateX(-50%); padding: 5px 10px; font-size: 11.5px; color: var(--accent-2); z-index: 3; pointer-events: none; white-space: nowrap; }
-.gta-hud { position: absolute; left: 50%; bottom: 108px; transform: translateX(-50%); padding: 6px 14px; font-size: 11.5px; color: #e2e8f0; z-index: 4; pointer-events: none; white-space: nowrap; }
+.gta-hud { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); padding: 6px 14px; font-size: 11.5px; color: #e2e8f0; white-space: nowrap; transition: opacity 0.6s; }
+
+/* ---- street game display (src/game/hud.js) ---- */
+.game-hud { position: absolute; inset: 0; pointer-events: none !important; z-index: 4; }
+.game-map { position: absolute; left: 18px; bottom: 18px; width: 184px; height: 184px; border-radius: 50%; box-shadow: 0 6px 26px rgba(0, 0, 0, 0.5); }
+.game-speed { position: absolute; right: 26px; bottom: 24px; width: 168px; text-align: right; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85); }
+.game-kmh b { font-size: 54px; font-weight: 700; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.game-kmh small { margin-left: 6px; font-size: 13px; opacity: 0.85; }
+.game-rev { height: 4px; margin: 6px 0; border-radius: 2px; background: rgba(255, 255, 255, 0.22); overflow: hidden; }
+.game-rev i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent-2), var(--accent) 60%, var(--danger)); }
+.game-gear { display: flex; justify-content: flex-end; gap: 10px; font-size: 13px; font-weight: 600; }
+.game-gear em { order: -1; font-style: normal; font-weight: 400; opacity: 0.85; }
+.game-prompt { position: absolute; left: 50%; bottom: 22%; transform: translateX(-50%); display: flex; align-items: center; gap: 9px; padding: 8px 14px 8px 9px; font-size: 14px; }
+.game-prompt kbd { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; background: #f2f5f9; color: #0b1018; font: 700 14px/1 inherit; font-family: inherit; }
+.game-note { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); font-size: 13px; text-shadow: 0 1px 6px #000; }
+body.playing #scene { cursor: none; }
+body.playing:not(.playing-panels) #ui > :not(.game-hud):not(.city-toast) { display: none !important; }
+body.playing-panels .game-map, body.playing-panels .game-speed, body.playing-panels .gta-hud { display: none; }
+body.playing-panels #scene { cursor: default; }
 .country-panel { position: absolute; left: 12px; top: 108px; width: 276px; padding: 12px 14px; z-index: 3; }
 .photo3d-panel { position: absolute; left: 50%; top: 106px; transform: translateX(-50%); width: min(440px, calc(100vw - 28px)); padding: 14px 16px; z-index: 5; }

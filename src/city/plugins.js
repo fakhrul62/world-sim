@@ -10,6 +10,7 @@ import { Debris } from './debris.js';
 import { CycloneSystem } from './cyclone.js';
 import { Rooftops } from './rooftops.js';
 import { Signs } from './signs.js';
+import { Facades } from './facades.js';
 import { Props } from './props.js';
 import { RealData } from './realdata.js';
 import { HorizonSkyline } from './horizon.js';
@@ -21,6 +22,7 @@ export function registerCitySystems(app) {
     step('Fitting out the rooftops…', 0.84, (city) => (city.rooftops = new Rooftops(city))),
     step('Planting trees…', 0.86, (city) => (city.trees = new Trees(city))),
     step('Putting up signs and street furniture…', 0.88, (city) => (city.signs = new Signs(city))),
+    step(null, 0, (city) => (city.facades = new Facades(city))),          // after the signs: it keeps clear of them
     step(null, 0, (city) => (city.props = new Props(city))),
     step('Starting traffic…', 0.9, (city) => (city.traffic = new Traffic(city))),
     step('Waking the city…', 0.94, (city) => (city.people = new People(city))),
