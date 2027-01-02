@@ -1,24 +1,23 @@
-// Pedestrians: low-poly people who walk the pavements, gather at shops, stops and schools, go in and
-// out of buildings, and react to rain, wind and flood water. Drawn as two instanced figures (limbs
-// animated in the vertex shader near the view centre, a plain one further out), umbrellas and
-// vendor carts: four draw calls, nothing casts a shadow.
+// Pedestrians: people who walk the pavements, gather at shops, stops and schools, go in and out of
+// buildings, and react to rain, wind and flood water. Drawn as three instanced figures (lib/figure.js:
+// full detail a few metres away, two lighter ones with the same gait further out; people outside the
+// view are skipped), umbrellas and vendor carts: five draw calls, nothing casts a shadow.
 //
 // Public: list, stats { out, sheltering, stranded }, pick, setColor, hold, moveHeld, drop, reset, update.
 // A person: { x, y, z, seg, s, state 'walk'|'shelter'|'stranded', speed, nerve, color (top), held, scale }
 // plus act 'walk'|'run'|'wade'|'idle'|'shelter'|'inside'|'down'|'stranded' (finer than state),
 // kind 0 man / 1 woman / 2 child, umb (umbrella open), away (indoors for the night or between trips).
 import * as THREE from 'three/webgpu';
-import { attribute, instancedBufferAttribute, varying, vec3, vec4, mat4, float, sin, cos, step, mix, floor, fract, smoothstep } from 'three/tsl';
+import { attribute, instancedBufferAttribute, varying, vec3, float, step, mix, fract } from 'three/tsl';
+import { figureGeometry, figureMaterial, packPose, GRIP, WEAR } from './lib/figure.js';
 import { weatherDim, wuvLocal } from './lib/surface.js';
 
 const TAU = Math.PI * 2;
-const NEAR_R = 140, FAR_R = 700;          // animated figures / simple figures around city.focus (m)
+const CLOSE_R = 20, MID_R = 45;           // camera distances up to which the two detailed figures are used (m)
+const NEAR_R = 140, FAR_R = 700;          // smooth / half-rate movement around city.focus (m)
 const NEAR_ALT = 520, FAR_ALT = 900;      // camera heights above which those are switched off
 const WALK = 0, GO = 1, IDLE = 2, IN = 3, DOWN = 4, STUCK = 5;     // p.m: what the body is doing
 const WEATHER = 1, HOME = 2, TRIP = 3;                             // p.why: reason for heading indoors
-// colour regions of a figure (per-vertex), filled from per-person colours in the shader
-const SKIN = 0, TOP = 1, BOT = 2, HAIR = 3, SHOE = 4, SKIRT = 5, SASH = 6, SLEEVE = 7, LOWER = 8;
-const HIP = 0.86, SHOULDER = 1.38, WAIST = 0.98;
 
 // share of the population outdoors by local hour (rush hours full, night nearly empty), and school children
 const DAY = [0, 0.05, 4.5, 0.04, 5.5, 0.14, 6.5, 0.45, 7.5, 1, 9.5, 1, 11, 0.7, 13, 0.85, 15, 0.7, 17, 1, 19.5, 0.95, 21, 0.5, 22.5, 0.18, 24, 0.05];
@@ -56,7 +55,9 @@ const SKINS = {
 const HAIR_DARK = [0x16120f, 0x1c1612, 0x120f0d];
 const HAIR_MIXED = [0x1c1612, 0x3a2a1c, 0x5a4028, 0x8a6a3c, 0xc9a560, 0x7a3a22, 0x16120f];
 const UMBRELLA = [0x141416, 0x141416, 0x141416, 0x1f2f5a, 0x2456c7, 0xb83232, 0x2e7d4f, 0x6a2a7a, 0xe0b23c];
-const UMBRELLA_GAY = [0xe86a9a, 0x4fa3d9, 0xf2a03c, 0x9a5fd0, 0x3fae7a];
+const UMBRELLA_TWO = [0xb83a5a, 0x2f6f9f, 0xb8742a, 0x6a4590, 0x2f7d5a];
+const JACKET = [0x4a4a32, 0x23262e, 0x2a3a5c, 0x4a3324, 0x5a5f68, 0x6a2330, 0x1c1c20];
+const DENIM = [0x2a3a5c, 0x34466e, 0x1f2a44, 0x4a5f86, 0x1f1f23];
 
 const pick = (a) => a[(Math.random() * a.length) | 0];
 const shade = (hex) => new THREE.Color(hex).offsetHSL((Math.random() - 0.5) * 0.02, 0, (Math.random() - 0.5) * 0.07);
@@ -78,7 +79,7 @@ function dress(p, R) {
   const rnd = Math.random, sa = R.region === 'sa', me = R.region === 'me', af = R.region === 'af';
   const r = rnd(), s = rnd(), t = rnd();
   const kind = r < 0.09 ? 2 : r < 0.09 + 0.91 * R.men ? 0 : 1;
-  let top, bot, skirt = 0, skirtTop = 0, sleeve = rnd() < 0.5 ? 1 : 0, sash = 0, cover = 0, school = false;
+  let top, bot, skirt = 0, skirtTop = 0, sleeve = rnd() < 0.5 ? 1 : 0, sash = 0, cover = 0, school = false, jacket = 0, beard = 0, cap = 0;
   if (kind === 2) {
     const girl = rnd() < 0.5;
     school = rnd() < (sa ? 0.65 : 0.45);
@@ -91,12 +92,15 @@ function dress(p, R) {
     }
   } else if (kind === 0) {
     if (sa) {
-      if (s < 0.5) { top = pick(SHIRT); bot = pick(TROUSER); }                                     // shirt and trousers
+      if (s < 0.44) { top = pick(SHIRT); bot = pick(t < 0.35 ? DENIM : TROUSER); }                // shirt and trousers
+      else if (s < 0.5) { top = pick(JACKET); bot = pick(DENIM); jacket = sleeve = 1; }
       else if (s < 0.73) { top = t < 0.3 ? 0xf0f0ea : pick(SHIRT); bot = pick(LUNGI); skirt = 0.9; sleeve = t > 0.7 ? 1 : 0; }   // lungi
-      else if (s < 0.93) { top = pick(PANJABI); bot = t < 0.7 ? 0xefeade : top; skirt = 0.52; skirtTop = 1; sleeve = 1; if (rnd() < 0.45) cover = 0xf2f1ea; }   // panjabi, pajama, cap
-      else { top = pick(BRIGHT); bot = 0x2a3a5c; sleeve = 0; }                                    // t-shirt and jeans
-    } else if (me && s < R.robe) { top = t < 0.8 ? 0xf3f0e6 : pick(PANJABI); bot = top; skirt = 0.96; skirtTop = 1; sleeve = 1; if (rnd() < 0.6) cover = rnd() < 0.6 ? 0xf5f3ee : 0xb8433f; }
+      else if (s < 0.93) { top = pick(PANJABI); bot = t < 0.7 ? 0xefeade : top; skirt = 0.52; skirtTop = 1; sleeve = 1; beard = rnd() < 0.5 ? 1 : 0; if (rnd() < 0.45) { cover = 0xf2f1ea; cap = 1; } }   // panjabi, pajama, cap
+      else { top = pick(BRIGHT); bot = pick(DENIM); sleeve = 0; }                                 // t-shirt and jeans
+    } else if (me && s < R.robe) { top = t < 0.8 ? 0xf3f0e6 : pick(PANJABI); bot = top; skirt = 0.96; skirtTop = 1; sleeve = 1; beard = rnd() < 0.6 ? 1 : 0; if (rnd() < 0.6) { cover = rnd() < 0.6 ? 0xf5f3ee : 0xb8433f; cap = rnd() < 0.3 ? 1 : 0; } }
+    else if (t < (af ? 0.06 : 0.28)) { top = pick(JACKET); bot = pick(BOTTOMS); jacket = sleeve = 1; }
     else { top = pick(af && s < 0.4 ? BRIGHT : TOPS); bot = pick(BOTTOMS); }
+    if (!beard) beard = rnd() < (me ? 0.45 : 0.2) ? 1 : 0;
   } else if (s < R.veil) {                                                                         // burqa / abaya
     top = pick(DARKROBE); bot = top; skirt = 1; skirtTop = 1; sleeve = 1; cover = t < 0.75 ? top : pick(SCARF);
   } else if (sa) {
@@ -106,6 +110,7 @@ function dress(p, R) {
   } else {
     if (t < 0.24) { top = pick(DRESS); bot = rnd() < 0.5 ? -1 : 0x202024; skirt = 0.5; skirtTop = 1; }   // dress (bare legs or tights)
     else if (t < 0.34) { top = pick(TOPS); bot = pick(DRESS); skirt = 0.5; }
+    else if (t < 0.55 && !af) { top = pick(JACKET); bot = pick(DENIM); jacket = sleeve = 1; }
     else { top = pick(af && t < 0.6 ? BRIGHT : TOPS); bot = pick(BOTTOMS); }
     if (me && rnd() < 0.5) cover = pick(SCARF);
   }
@@ -114,20 +119,26 @@ function dress(p, R) {
   p.skin = shade(pick(R.skins));
   p.color = shade(top);                                        // the top / main garment (public: setColor)
   p.bot = bot < 0 ? p.skin.clone() : shade(bot);
-  p.hair = cover ? shade(cover) : grey ? new THREE.Color(0x8d8a86) : shade(pick(R.hairs));
-  p.skirt = skirt; p.flags = skirtTop + 2 * sleeve + 4 * sash;
+  p.hair = grey ? new THREE.Color(0x8d8a86) : shade(pick(R.hairs));
+  p.cover = cover ? shade(cover) : p.hair;                     // cap or headscarf
+  const girl = kind === 1 || (kind === 2 && skirt > 0), W = WEAR;
+  const sandal = sa && !school && (kind === 1 || skirt > 0 || rnd() < 0.3);
+  p.skirt = skirt;
+  p.flags = (skirtTop && W.skirtTop) + (sleeve && W.sleeve) + (sash && W.sash) + (cover && (cap ? W.cap : W.hijab)) + (beard && W.beard)
+    + (girl && !cover && rnd() < 0.75 && W.long) + (rnd() < (school ? 0.8 : kind === 2 ? 0 : 0.14) && !sash && W.bag) + (jacket && W.jacket)
+    + (sandal && W.sandal) + (sa && girl && !school && skirt > 0 && rnd() < 0.6 && W.border) + (kind === 1 && W.female) + (kind === 2 && W.kid) + (!sandal && !school && rnd() < 0.3 && W.pale);
   p.onePiece = skirt > 0.8 && !skirtTop;                       // sari / lungi: the wrap is the garment people see
-  p.gait = skirt > 0.8 ? 0.45 : skirt > 0.4 ? 0.75 : 1;        // long wraps allow short steps only
+  p.gait = skirt > 0.8 ? 0.62 : skirt > 0.4 ? 0.9 : 1;         // long wraps allow short steps only
   p.scale = (kind === 2 ? 0.6 + rnd() * 0.22 : (kind === 0 ? 0.96 : 0.89) + rnd() * 0.11) * (sa ? 0.97 : 1);
   p.build = (kind === 0 ? 0.92 : 0.86) + rnd() * 0.28;
-  p.speed = ((kind === 2 ? 1.0 : 1.15) + rnd() * 0.5) * (grey ? 0.8 : 1);
-  p.stride = 4.4 / p.scale;                                    // walk-cycle radians per metre
+  p.speed = ((kind === 2 ? 1.0 : 1.15) + rnd() * 0.5) * (grey ? 0.8 : 1) * (skirt > 0.8 ? 0.88 : 1);
+  p.stride = 4.4 / (p.scale * p.gait);                         // walk-cycle radians per metre
   p.nerve = 16 + rnd() * 12;                                   // wind (m/s) that sends them indoors
   p.rainTol = rnd() < 0.85 ? 32 + rnd() * 22 : 1e9;            // rain (mm/h) that does; a few never mind
   p.hasUmb = rnd() < (kind === 2 ? 0.3 : sa ? 0.55 : 0.45);
   const u = rnd();
-  p.umbStyle = u < 0.62 ? 0 : u < 0.82 ? 2 : 1;                // plain, two-tone, rainbow
-  p.umbCol = new THREE.Color(p.umbStyle === 2 ? pick(UMBRELLA_GAY) : pick(UMBRELLA));
+  p.umbStyle = u < 0.75 ? 0 : 1;                               // plain, two-tone
+  p.umbCol = new THREE.Color(p.umbStyle ? pick(UMBRELLA_TWO) : pick(UMBRELLA));
 }
 
 // ---- geometry --------------------------------------------------------------------------------
@@ -195,66 +206,16 @@ function builder(extra) {
   return g;
 }
 
-/**
- * The animated figure, 1.72 m tall, facing +z, feet at the origin (about 160 triangles).
- * aPart = (colour region, pivot height, swing sign, 0 body / 1 leg / 2 arm). The skirt and the sash
- * are always in the mesh and collapse to nothing for people who do not wear them.
- */
-function figureGeometry() {
-  const g = builder(4);
-  for (const sx of [1, -1]) {
-    const x = 0.092 * sx;
-    g.tube(4, x, 0.07, 0.07, 0.075, 0.9, 0.105, 0.11, [BOT, HIP, sx, 1], Math.PI / 4);            // leg
-    g.box(x - 0.05, 0, -0.07, x + 0.05, 0.08, 0.17, [SHOE, HIP, sx, 1], 0.04);                    // shoe
-    const ax = 0.245 * sx, A = [TOP, SHOULDER, -sx, 2];                                           // arms swing against the legs
-    g.tube(3, ax, 1.1, 0.05, 0.05, 1.42, 0.058, 0.058, A, 0.5);
-    g.cap(3, ax, 1.42, 0.058, 0.058, A, 0.5);
-    g.tube(3, ax, 0.86, 0.04, 0.04, 1.1, 0.05, 0.05, [SLEEVE, SHOULDER, -sx, 2], 0.5);
-    g.tube(3, ax, 0.78, 0.018, 0.018, 0.86, 0.042, 0.042, [SKIN, SHOULDER, -sx, 2], 0.5);         // hand
-  }
-  const T = [TOP, 0, 0, 0];
-  g.tube(6, 0, 0.8, 0.17, 0.105, 1.28, 0.2, 0.115, T);
-  g.tube(6, 0, 1.28, 0.2, 0.115, 1.43, 0.19, 0.1, T);
-  g.tube(6, 0, 1.43, 0.19, 0.1, 1.49, 0.06, 0.06, T, 0, 0.8);                                     // shoulders up to the collar
-  // head: hair on top and behind, face in front
-  const ico0 = new THREE.IcosahedronGeometry(0.118, 0), ico = ico0.index ? ico0.toNonIndexed() : ico0, ip = ico.attributes.position;
-  for (let f = 0; f + 2 < ip.count; f += 3) {
-    const cy = (ip.getY(f) + ip.getY(f + 1) + ip.getY(f + 2)) / 3, cz = (ip.getZ(f) + ip.getZ(f + 1) + ip.getZ(f + 2)) / 3;
-    const P = [cy > 0.03 || cz < -0.02 ? HAIR : SKIN, 0, 0, 0], base = g.count();
-    for (let k = 0; k < 3; k++) { const x = ip.getX(f + k), y = ip.getY(f + k), z = ip.getZ(f + k); g.v(x, 1.6 + y * 1.12, z + 0.01, x, y, z, P); }
-    g.tri(base, base + 1, base + 2);
-  }
-  // skirt / tunic / wrap: scaled towards the waist by the wearer's skirt length
-  const K = [SKIRT, WAIST, 0, 0];
-  g.tube(6, 0, 0.55, 0.2, 0.2, WAIST, 0.19, 0.125, K);
-  g.tube(6, 0, 0.1, 0.215, 0.27, 0.55, 0.2, 0.2, K);
-  // orna / sari end: across the chest, over one shoulder and down the back
-  const S = [SASH, 1.3, 0, 0];
-  g.face([[0.2, 1.41, 0.135], [0.08, 1.47, 0.135], [-0.2, 1.02, 0.155], [-0.12, 0.9, 0.155]], S, [0, 0, 1]);
-  g.face([[0.2, 1.41, 0.135], [0.08, 1.47, 0.135], [0.08, 1.47, -0.13], [0.2, 1.41, -0.13]], S, [0, 1, 0]);
-  g.face([[0.2, 1.41, -0.13], [0.08, 1.47, -0.13], [0.06, 0.72, -0.16], [0.2, 0.72, -0.16]], S, [0, 0, -1]);
-  return g.geometry('aPart');
-}
-
-/** The distant figure: a tapered body in two colours with a head (under 30 triangles). */
-function farGeometry() {
-  const g = builder(4);
-  g.tube(3, 0, 0.03, 0.1, 0.085, 0.86, 0.18, 0.13, [LOWER, 0, 0, 0], Math.PI / 2);
-  g.tube(4, 0, 0.86, 0.24, 0.16, 1.46, 0.27, 0.15, [TOP, 0, 0, 0], Math.PI / 4);
-  g.cap(4, 0, 1.46, 0.27, 0.15, [TOP, 0, 0, 0], Math.PI / 4);
-  g.tube(3, 0, 1.46, 0.03, 0.03, 1.61, 0.125, 0.125, [SKIN, 0, 0, 0], Math.PI / 2);
-  g.tube(3, 0, 1.61, 0.125, 0.125, 1.74, 0.02, 0.02, [HAIR, 0, 0, 0], Math.PI / 2, 0.9);
-  return g.geometry('aPart');
-}
-
-/** Eight panels (aPart.x = panel number) and a shaft (-1), held a little in front of the left shoulder. */
+/** Eight domed panels (aPart.x = panel number), a shaft and a handle (-1), where the left hand holds it. */
 function umbrellaGeometry() {
-  const g = builder(4), R = 0.64, cx = 0.16, cz = 0.1;
+  const g = builder(4), [cx, cz] = GRIP, ring = [[0, 2.17], [0.36, 2.09], [0.62, 1.93]];
   for (let k = 0; k < 8; k++) {
-    const a0 = (k / 8) * TAU, a1 = ((k + 1) / 8) * TAU;
-    g.face([[cx, 2.15, cz], [cx + Math.cos(a0) * R, 1.94, cz + Math.sin(a0) * R], [cx + Math.cos(a1) * R, 1.94, cz + Math.sin(a1) * R]], [k, 0, 0, 0], [0, 1, 0]);
+    const a0 = (k / 8) * TAU, a1 = ((k + 1) / 8) * TAU, at = (a, [r, y]) => [cx - 0.08 + Math.cos(a) * r, y, cz - 0.1 + Math.sin(a) * r], P = [k, 0, 0, 0];
+    g.face([at(a0, ring[0]), at(a0, ring[1]), at(a1, ring[1])], P, [0, 1, 0]);
+    g.face([at(a0, ring[1]), at(a0, ring[2]), at(a1, ring[2]), at(a1, ring[1])], P, [0, 1, 0]);
   }
-  g.tube(3, cx, 1.05, 0.012, 0.012, 2.13, 0.012, 0.012, [-1, 0, 0, 0], 0, 0, cz);
+  g.tube(4, cx, 1.2, 0.007, 0.007, 2.1, 0.007, 0.007, [-1, 0, 0, 0], 0, 0, cz);
+  g.tube(4, cx, 1.14, 0.014, 0.014, 1.3, 0.014, 0.014, [-1, 0, 0, 0], 0, 0, cz);
   return g.geometry('aPart');
 }
 
@@ -286,66 +247,12 @@ function addCart(g, x, y, z, dx, dz, kind) {
 
 // ---- materials -------------------------------------------------------------------------------
 
-/**
- * Lit material for the figures. colAttr = packed top, bottom, skin, hair colours;
- * styAttr = (skirt length 0..1, skirtIsTop + 2 longSleeve + 4 sash, brightness, wet line height);
- * animAttr (near figure only) = (walk phase, swing amplitude in radians, arms raised 0..1, -),
- * matrixAttr = the instance matrices of the mesh that wears it (needed with animAttr).
- */
-function figureMaterial(city, colAttr, styAttr, animAttr, matrixAttr) {
-  const mat = new THREE.MeshLambertNodeMaterial();
-  const P0 = attribute('position', 'vec3');
-  const part = attribute('aPart', 'vec4');
-  const col = instancedBufferAttribute(colAttr, 'vec4');
-  const sty = instancedBufferAttribute(styAttr, 'vec4');
-  const is = (k) => step(part.x.sub(k).abs(), float(0.5));           // 1 on vertices of colour region k
-  const sash = step(float(3.5), sty.y), f1 = sty.y.sub(sash.mul(4.0));
-  const sleeve = step(float(1.5), f1), skirtTop = f1.sub(sleeve.mul(2.0));
-
-  if (animAttr) {
-    const anim = instancedBufferAttribute(animAttr, 'vec4');
-    // garments nobody wears shrink into the body; a short skirt is the long one pulled up to the waist
-    const worn = mix(float(1.0), step(float(0.01), sty.x), is(SKIRT)).mul(mix(float(1.0), sash, is(SASH)));
-    const len = mix(float(1.0), sty.x, is(SKIRT)).mul(mix(float(1.0), sash, is(SASH)));
-    const x = P0.x.mul(worn), z = P0.z.mul(worn);
-    const y = P0.y.sub(part.y).mul(len).add(part.y);
-    // legs and arms swing about the hip / shoulder; raised arms wave slowly
-    const leg = step(part.w.sub(1.0).abs(), float(0.5)), arm = step(part.w.sub(2.0).abs(), float(0.5));
-    const swing = sin(anim.x).mul(anim.y).mul(part.z);
-    const up = sin(anim.x.add(part.z.mul(1.3))).mul(0.25).add(2.7);
-    const ang = leg.mul(swing).add(arm.mul(mix(swing.mul(0.8), up, anim.z)));
-    const c = cos(ang), s = sin(ang), dy = y.sub(part.y);
-    // positionNode replaces the already instanced position, so the pose has to go through the instance matrix here
-    const column = (k) => instancedBufferAttribute(new THREE.InterleavedBufferAttribute(matrixAttr, 4, k * 4), 'vec4');
-    mat.positionNode = mat4(column(0), column(1), column(2), column(3)).mul(vec4(x, part.y.add(dy.mul(c)).add(z.mul(s)), z.mul(c).sub(dy.mul(s)), 1.0)).xyz;
-  }
-
-  const unpack = (v) => {
-    const b = floor(v.div(65536.0)), rest = v.sub(b.mul(65536.0)), g = floor(rest.div(256.0)), r = rest.sub(g.mul(256.0));
-    const c = vec3(r, g, b).div(255.0);
-    return c.mul(c);
-  };
-  const top = unpack(col.x), bot = unpack(col.y), skin = unpack(col.z), hair = unpack(col.w);
-  const skirtCol = mix(bot, top, skirtTop);
-  const base = skin.mul(is(SKIN)).add(top.mul(is(TOP))).add(bot.mul(is(BOT))).add(hair.mul(is(HAIR)))
-    .add(vec3(0.05, 0.045, 0.04).mul(is(SHOE))).add(skirtCol.mul(is(SKIRT))).add(bot.mul(is(SASH)))
-    .add(mix(skin, top, sleeve).mul(is(SLEEVE))).add(mix(bot, skirtCol, step(float(0.7), sty.x)).mul(is(LOWER)));
-  // cloth below the water line is soaked dark; brightness follows the cloud shadow at the person's feet
-  const soaked = smoothstep(sty.w.sub(0.3), sty.w.add(0.1), P0.y).oneMinus();
-  // worked out per vertex: the packed colours must not be interpolated before they are unpacked
-  const vCol = varying(base.mul(soaked.mul(0.45).oneMinus()).mul(sty.z));
-  mat.colorNode = vCol;
-  mat.emissiveNode = vCol.mul(city.uNight).mul(0.1);                 // a little street light so the night is not empty
-  return mat;
-}
-
 function umbrellaMaterial(umbAttr) {
   const mat = new THREE.MeshLambertNodeMaterial({ side: THREE.DoubleSide });
-  const u = instancedBufferAttribute(umbAttr, 'vec4');               // colour, style (0 plain, 1 rainbow, 2 two-tone)
+  const u = instancedBufferAttribute(umbAttr, 'vec4');               // colour, style (0 plain, 1 two-tone)
   const panel = attribute('aPart', 'vec4').x;
-  const rainbow = cos(vec3(0.0, 2.094, 4.189).add(panel.mul(0.785))).mul(0.5).add(0.5);
-  const twoTone = mix(u.xyz, vec3(0.92, 0.92, 0.9), step(float(0.5), fract(panel.mul(0.5))));
-  const canopy = mix(mix(u.xyz, rainbow, step(u.w.sub(1.0).abs(), float(0.5))), twoTone, step(u.w.sub(2.0).abs(), float(0.5)));
+  const twoTone = mix(u.xyz, vec3(0.8, 0.79, 0.76), step(float(0.5), fract(panel.mul(0.5))));
+  const canopy = mix(u.xyz, twoTone, step(float(0.5), u.w));
   mat.colorNode = varying(mix(vec3(0.1, 0.1, 0.1), canopy, step(float(-0.5), panel)));
   return mat;
 }
@@ -360,6 +267,8 @@ function walkH(seg, side) {
   if (!w || !(w.h > 0) || (side > 0 ? w.right : w.left) === false) return 0;
   return (seg.lift ?? 0) + w.h;
 }
+/** Steps get longer, not just quicker, when people run. */
+const stretch = (p) => 1 + 0.3 * Math.max(0, p.speed * p.vf - 1.6);
 const walkable = (s) => s.rank <= 4 && s.len > 2;
 const byD2 = (a, b) => a.d2 - b.d2;
 
@@ -381,18 +290,20 @@ export class People {
     const q = city.app.quality.tier;
     this.capacity = q === 'low' ? 600 : q === 'medium' ? 1200 : q === 'high' ? 2200 : 3500;
     this.nearCap = q === 'low' ? 240 : q === 'medium' ? 450 : q === 'high' ? 700 : 900;
+    this.closeCap = q === 'low' ? 12 : q === 'medium' ? 24 : q === 'high' ? 60 : 110;
+    this.midCap = q === 'low' ? 60 : q === 'medium' ? 120 : q === 'high' ? 260 : 400;
     this.umbCap = q === 'low' ? 300 : q === 'medium' ? 500 : 900;
     this.list = [];
     this.spots = [];                      // places where people stand: { x, z, head, seg, s, side, type, role, school, dwell, taken }
     this.stats = { out: 0, sheltering: 0, stranded: 0 };
     this.outFrac = 1; this.schoolFrac = 0; this.kidFrac = 1;
-    this._near = []; this._far = [];      // people on the GPU; the array index is the instance slot
+    this._near = []; this._far = [];      // people who may be drawn
     this._P = { x: 0, z: 0, dx: 1, dz: 0 };
     this._wv = { x: 0, z: 0 };
     this._w = { x: 0, z: 0 };
     this._bl = [];
     this._frame = 0; this._envT = 0; this._partT = 0; this._fx = 0; this._fz = 0;
-    this._high = true; this._dirty = false; this._dead = false; this._umbN = 0;
+    this._high = true; this._dead = false; this._umbN = 0;
 
     const country = city.app.borders?.countryAt?.(city.lat, city.lon);
     const iso = country?.iso3 || '';
@@ -414,10 +325,10 @@ export class People {
         id: i, seg: this.segs[0], s: 0, dir: 1, side: 1, x: 0, y: 0, z: 0, state: 'shelter', act: 'inside', held: false,
         m: IN, why: HOME, away: true, then: WALK, spot: null, wall: false, gx: 0, gz: 0, rx: 0, rz: 0,
         wait: Math.random() * 6, trip: 0, calm: false, run: false, hurry: false, umb: false, vf: 1,
-        phase: Math.random() * TAU, head: 0, th: 0, sw: 0, ra: 0, ln: 0, rn: 0, lean: 0, lx: 0, lz: 1, fx: 1, fz: 0,
+        phase: Math.random() * TAU, head: 0, th: 0, sw: 0, ra: 0, hu: 0, hc: 0, ru: 0, ln: 0, rn: 0, lean: 0, lx: 0, lz: 1, fx: 1, fz: 0,
         jit: (Math.random() - 0.5) * 0.44, lat: 0, bl: 0, blLen: 1, ox: 0, oz: 0,
         rank: Math.random(), depth: 0, wet: -1, dim: 1, rt: 0, downT: 0, wallT: 0,
-        tt: 0, tn: Math.random() * 0.5, lod: 0, d2: 0, c0: 0, c1: 0, c2: 0, c3: 0,
+        tt: 0, tn: Math.random() * 0.5, lod: 0, d2: 0, c0: 0, c1: 0, c2: 0, c3: 0, c4: 0,
       };
       dress(p, this.R);
       this._pack(p);
@@ -430,7 +341,7 @@ export class People {
   // ---- setup -------------------------------------------------------------------------------
 
   _buildGPU() {
-    const city = this.city, NC = this.nearCap, FC = this.capacity, UC = this.umbCap;
+    const city = this.city, UC = this.umbCap;
     const inst = (arr) => new THREE.InstancedBufferAttribute(arr, 4);
     const mesh = (geo, mat, n) => {
       const m = new THREE.InstancedMesh(geo, mat, n);
@@ -440,14 +351,16 @@ export class People {
       city.group.add(m);
       return m;
     };
-    this.nCol = new Float32Array(NC * 4); this.nSty = new Float32Array(NC * 4); this.nAnim = new Float32Array(NC * 4);
-    this.nColA = inst(this.nCol); this.nStyA = inst(this.nSty); this.nAnimA = inst(this.nAnim);
-    const poses = new THREE.InstancedBufferAttribute(new Float32Array(NC * 16), 16);
-    this.nearMesh = mesh(figureGeometry(), figureMaterial(city, this.nColA, this.nStyA, this.nAnimA, poses), NC);
-    this.nearMesh.instanceMatrix = poses;
-    this.fCol = new Float32Array(FC * 4); this.fSty = new Float32Array(FC * 4);
-    this.fColA = inst(this.fCol); this.fStyA = inst(this.fSty);
-    this.farMesh = mesh(farGeometry(), figureMaterial(city, this.fColA, this.fStyA, null), FC);
+    // one crowd per level of detail: packed colours, style and pose of everybody in it
+    const crowd = (detail, n) => {
+      const attr = () => inst(new Float32Array(n * 4)), poses = new THREE.InstancedBufferAttribute(new Float32Array(n * 16), 16);
+      const c = { col: attr(), sty: attr(), anim: attr(), n: 0 };
+      c.mesh = mesh(figureGeometry(detail), figureMaterial(city, c.col, c.sty, c.anim, poses, detail), n);
+      c.mesh.instanceMatrix = poses;
+      return c;
+    };
+    this.crowds = [crowd(2, this.closeCap), crowd(1, this.midCap), crowd(0, this.capacity)];
+    this._look = new THREE.Vector3(); this._eye = new THREE.Vector3();
     this.uCol = new Float32Array(UC * 4);
     this.uColA = inst(this.uCol);
     this.umbMesh = mesh(umbrellaGeometry(), umbrellaMaterial(this.uColA), UC);
@@ -576,7 +489,7 @@ export class People {
     this.carts = carts;
   }
 
-  _pack(p) { p.c0 = pack(p.color); p.c1 = pack(p.bot); p.c2 = pack(p.skin); p.c3 = pack(p.hair); }
+  _pack(p) { p.c0 = pack(p.color); p.c1 = pack(p.bot); p.c2 = pack(p.skin); p.c3 = pack(p.hair); p.c4 = pack(p.cover); }
 
   // ---- who is out, and where ----------------------------------------------------------------
 
@@ -894,7 +807,7 @@ export class People {
   _walk(p, h) {
     const ds = p.speed * p.vf * h;
     p.s += p.dir * ds;
-    p.phase += ds * p.stride;
+    p.phase += (ds * p.stride) / stretch(p);
     if (p.s > p.seg.len || p.s < 0) this._corner(p);
     const P = this._P, seg = p.seg;
     this.roads.pointOnSeg(seg, p.s, P);
@@ -952,7 +865,7 @@ export class People {
     if (d > ds + 0.3) {
       p.x += (dx / d) * ds; p.z += (dz / d) * ds;
       p.y = this.city.heightAt(p.x, p.z) + 0.02;
-      p.phase += ds * p.stride;
+      p.phase += (ds * p.stride) / stretch(p);
       p.th = Math.atan2(dx, dz);
       return;
     }
@@ -973,7 +886,7 @@ export class People {
     } catch (e) {
       // a broken crowd must not take the rest of the city down with it
       this._dead = true;
-      this.nearMesh.visible = this.farMesh.visible = this.umbMesh.visible = false;
+      for (const m of [...this.crowds.map((c) => c.mesh), this.umbMesh]) m.visible = false;
       console.error('people: update failed, pedestrians switched off', e);
     }
   }
@@ -1039,49 +952,41 @@ export class People {
     for (let i = 0; i < far.length; i++) far[i].lod = 1;
     const st = this.stats;
     st.out = out; st.sheltering = sheltering; st.stranded = stranded;
-    this._looks();
     if (this.cartMesh) this.cartMesh.visible = !high;
   }
 
-  /** Per-person colours and style of everybody on the GPU. */
-  _looks() {
-    const put = (list, col, sty, colA, styA) => {
-      const n = list.length;
-      for (let i = 0; i < n; i++) {
-        const p = list[i], o = i * 4;
-        col[o] = p.c0; col[o + 1] = p.c1; col[o + 2] = p.c2; col[o + 3] = p.c3;
-        sty[o] = p.skirt; sty[o + 1] = p.flags; sty[o + 2] = p.dim; sty[o + 3] = p.wet;
-      }
-      if (!n) return;
-      colA.clearUpdateRanges(); colA.addUpdateRange(0, n * 4); colA.needsUpdate = true;
-      styA.clearUpdateRanges(); styA.addUpdateRange(0, n * 4); styA.needsUpdate = true;
-    };
-    put(this._near, this.nCol, this.nSty, this.nColA, this.nStyA);
-    put(this._far, this.fCol, this.fSty, this.fColA, this.fStyA);
-    this._dirty = false;
-  }
-
-  /** Instance matrices, animation state and umbrellas for this frame. */
+  /** Everybody in view for this frame: matrices, looks, pose and umbrellas, each in the crowd their distance calls for. */
   _write(dt) {
-    if (this._dirty) this._looks();
-    const near = this._near, far = this._far;
-    const na = this.nearMesh.instanceMatrix.array, fa = this.farMesh.instanceMatrix.array, an = this.nAnim;
+    const near = this._near, far = this._far, [hi, mid, lo] = this.crowds, city = this.city;
     const ua = this.umbMesh.instanceMatrix.array, uc = this.uCol, ucap = this.umbCap;
+    // the view as a cone around the camera's axis, a little wider than the corners of the screen
+    const cam = city.app.camera, eye = city.cam;
+    const look = city.toLocal(this._eye.set(0, 0, -1).applyQuaternion(cam.quaternion).add(cam.position), this._look).sub(eye).normalize();
+    const half = Math.tan((cam.fov * Math.PI) / 360), wide = Math.cos(Math.min(1.5, Math.atan(half * Math.hypot(1, cam.aspect)) + 0.1));
+    hi.n = mid.n = lo.n = 0;
     const kh = Math.min(1, dt * 9), kp = Math.min(1, dt * 5);
     let nu = 0;
 
-    for (let i = 0; i < near.length; i++) {
-      const p = near[i], o = i * 16, m = p.m;
-      if (m === IN && !p.held) { na.fill(0, o, o + 16); continue; }
+    for (let q = 0, total = near.length + far.length; q < total; q++) {
+      const p = q < near.length ? near[q] : far[q - near.length], m = p.m;
+      if (m === IN && !p.held) continue;
+      const ex = p.x - eye.x, ey = p.y + 1 - eye.y, ez = p.z - eye.z, dist = Math.sqrt(ex * ex + ey * ey + ez * ez);
+      if (dist > 8 && ex * look.x + ey * look.y + ez * look.z < dist * wide) { p.head = p.th; continue; }
+      const G = dist < CLOSE_R && hi.n < this.closeCap ? hi : dist < MID_R && mid.n < this.midCap ? mid : lo, i = G.n++;
+      const na = G.mesh.instanceMatrix.array, an = G.anim.array, col = G.col.array, sty = G.sty.array, o = i * 16;
       const moving = m === WALK || m === GO, v = p.speed * p.vf;
       // heading, stride and pose ease towards what the simulation wants
       let dh = p.th - p.head;
       if (dh > Math.PI) dh -= TAU; else if (dh < -Math.PI) dh += TAU;
       p.head += dh * kh;
-      let sw = moving ? Math.min(0.95, 0.16 + 0.27 * v) * p.gait : m === DOWN ? 0.3 : 0.06;
+      // the hips swing just far enough for the feet to keep up with the ground
+      let sw = moving ? Math.asin(Math.min(0.75, 0.4 * p.gait * stretch(p))) : m === DOWN ? 0.3 : m === STUCK ? 0.12 : 0;
       let raise = m === STUCK ? 1 : m === DOWN ? 0.55 : 0, lean = p.lean, fwd = moving ? (p.vf > 1.8 ? 0.2 : p.vf > 1.2 ? 0.08 : 0) : 0;
+      const umb = p.umb && m !== STUCK && m !== DOWN && !p.held, dash = moving && !p.held && v > 2 ? 1 : 0;
+      const duck = moving && !umb && !p.held && p.jit > -0.05 && (p.hurry || p.state === 'shelter') ? 1 : 0;        // a hand over the head against the rain
       let y = p.y, sc = p.scale;
-      if (p.held) { sw = 0.3; raise = 1; lean = 0; fwd = 0; y += 2.5; sc *= 1.4; }
+      if (p.held) { sw = 0.3; raise = 1; lean = 0; fwd = 0; y += 2.5; sc *= 1.4; p.phase += dt * 6; }
+      p.hu += ((umb ? 1 : 0) - p.hu) * kp; p.hc += (duck - p.hc) * kp; p.ru += (dash - p.ru) * kp;
       p.sw += (sw - p.sw) * kp; p.ra += (raise - p.ra) * kp; p.ln += (lean - p.ln) * kp; p.rn += (fwd - p.rn) * kp;
       const sh = Math.sin(p.head), ch = Math.cos(p.head), bw = sc * p.build;
       if (m === DOWN && !p.held) {
@@ -1092,15 +997,14 @@ export class People {
       } else {
         // upright; leaning (a shear, so the feet stay put) into the wind and into a run
         const ux = p.lx * p.ln + sh * p.rn, uz = p.lz * p.ln + ch * p.rn;
-        if (moving) y += Math.abs(Math.sin(p.phase)) * 0.035 * p.sw * sc;
         na[o] = ch * bw; na[o + 1] = 0; na[o + 2] = -sh * bw; na[o + 3] = 0;
         na[o + 4] = ux * sc; na[o + 5] = sc; na[o + 6] = uz * sc; na[o + 7] = 0;
         na[o + 8] = sh * bw; na[o + 9] = 0; na[o + 10] = ch * bw; na[o + 11] = 0;
-        if (p.umb && nu < ucap && m !== STUCK && !p.held) {
-          const k = nu * 16, tx = p.lx * p.ln * 1.6, tz = p.lz * p.ln * 1.6, c = p.umbCol, d = p.dim;
-          ua[k] = ch * sc; ua[k + 1] = 0; ua[k + 2] = -sh * sc; ua[k + 3] = 0;
+        if (umb && nu < ucap) {
+          const k = nu * 16, tx = ux, tz = uz, c = p.umbCol, d = p.dim;
+          ua[k] = ch * bw; ua[k + 1] = 0; ua[k + 2] = -sh * bw; ua[k + 3] = 0;
           ua[k + 4] = tx * sc; ua[k + 5] = sc; ua[k + 6] = tz * sc; ua[k + 7] = 0;
-          ua[k + 8] = sh * sc; ua[k + 9] = 0; ua[k + 10] = ch * sc; ua[k + 11] = 0;
+          ua[k + 8] = sh * bw; ua[k + 9] = 0; ua[k + 10] = ch * bw; ua[k + 11] = 0;
           ua[k + 12] = p.x; ua[k + 13] = y; ua[k + 14] = p.z; ua[k + 15] = 1;
           uc[nu * 4] = c.r * d; uc[nu * 4 + 1] = c.g * d; uc[nu * 4 + 2] = c.b * d; uc[nu * 4 + 3] = p.umbStyle;
           nu++;
@@ -1108,48 +1012,18 @@ export class People {
       }
       na[o + 12] = p.x; na[o + 13] = y; na[o + 14] = p.z; na[o + 15] = 1;
       const a = i * 4;
-      an[a] = p.phase; an[a + 1] = p.sw; an[a + 2] = p.ra; an[a + 3] = 0;
+      an[a] = p.phase; an[a + 1] = p.sw; an[a + 2] = packPose(p.ra, p.hu, p.hc, p.ru); an[a + 3] = p.c4;
+      col[a] = p.c0; col[a + 1] = p.c1; col[a + 2] = p.c2; col[a + 3] = p.c3;
+      sty[a] = p.skirt; sty[a + 1] = p.flags; sty[a + 2] = p.dim; sty[a + 3] = p.wet;
     }
 
-    for (let i = 0; i < far.length; i++) {
-      const p = far[i], o = i * 16, m = p.m;
-      if (m === IN && !p.held) { fa.fill(0, o, o + 16); continue; }
-      p.head = p.th; p.ln = p.lean;
-      const sh = Math.sin(p.head), ch = Math.cos(p.head);
-      let y = p.y, sc = p.scale;
-      if (p.held) { y += 2.5; sc *= 1.4; }
-      const bw = sc * p.build;
-      if (m === DOWN && !p.held) {
-        fa[o] = -p.fz * bw; fa[o + 1] = 0; fa[o + 2] = p.fx * bw; fa[o + 3] = 0;
-        fa[o + 4] = p.fx * sc; fa[o + 5] = 0; fa[o + 6] = p.fz * sc; fa[o + 7] = 0;
-        fa[o + 8] = 0; fa[o + 9] = bw; fa[o + 10] = 0; fa[o + 11] = 0;
-      } else {
-        fa[o] = ch * bw; fa[o + 1] = 0; fa[o + 2] = -sh * bw; fa[o + 3] = 0;
-        fa[o + 4] = p.lx * p.lean * sc; fa[o + 5] = sc; fa[o + 6] = p.lz * p.lean * sc; fa[o + 7] = 0;
-        fa[o + 8] = sh * bw; fa[o + 9] = 0; fa[o + 10] = ch * bw; fa[o + 11] = 0;
-        if (p.umb && nu < ucap && m !== STUCK && !p.held) {
-          const k = nu * 16, c = p.umbCol, d = p.dim;
-          ua[k] = ch * sc; ua[k + 1] = 0; ua[k + 2] = -sh * sc; ua[k + 3] = 0;
-          ua[k + 4] = 0; ua[k + 5] = sc; ua[k + 6] = 0; ua[k + 7] = 0;
-          ua[k + 8] = sh * sc; ua[k + 9] = 0; ua[k + 10] = ch * sc; ua[k + 11] = 0;
-          ua[k + 12] = p.x; ua[k + 13] = y; ua[k + 14] = p.z; ua[k + 15] = 1;
-          uc[nu * 4] = c.r * d; uc[nu * 4 + 1] = c.g * d; uc[nu * 4 + 2] = c.b * d; uc[nu * 4 + 3] = p.umbStyle;
-          nu++;
-        }
-      }
-      fa[o + 12] = p.x; fa[o + 13] = y; fa[o + 14] = p.z; fa[o + 15] = 1;
-    }
-
-    const send = (mesh, n, extra) => {
+    const send = (mesh, n, ...extra) => {
       mesh.count = n;
       mesh.visible = n > 0;
       if (!n) return;
-      const im = mesh.instanceMatrix;
-      im.clearUpdateRanges(); im.addUpdateRange(0, n * 16); im.needsUpdate = true;
-      if (extra) { extra.clearUpdateRanges(); extra.addUpdateRange(0, n * 4); extra.needsUpdate = true; }
+      for (const a of [mesh.instanceMatrix, ...extra]) { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true; }
     };
-    send(this.nearMesh, near.length, this.nAnimA);
-    send(this.farMesh, far.length, null);
+    for (const c of this.crowds) send(c.mesh, c.n, c.col, c.sty, c.anim);
     send(this.umbMesh, nu, this.uColA);
     this._umbN = nu;
   }
@@ -1174,7 +1048,6 @@ export class People {
     p.color.copy(color);
     if (p.onePiece) p.bot.copy(color);
     this._pack(p);
-    this._dirty = true;
   }
 
   hold(p) { p.held = true; p.umb = false; this._leaveSpot(p); }
@@ -1204,6 +1077,7 @@ export class People {
 
   dispose() {
     this._dead = true;
-    for (const a of [this.nColA, this.nStyA, this.nAnimA, this.fColA, this.fStyA, this.uColA]) a.dispose();
+    for (const c of this.crowds) { c.col.dispose(); c.sty.dispose(); c.anim.dispose(); }
+    this.uColA.dispose();
   }
 }

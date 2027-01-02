@@ -1,5 +1,5 @@
 // What sits ON the flat roofs: water tanks on their stands, stair-head rooms, laundry lines,
-// plant pots, rebar stubs waiting for the next floor, dishes, AC units, tin shades, solar racks
+// plant pots, rebar stubs and half-built brick walls waiting for the next floor, dishes, AC units, tin shades, solar racks
 // (and, in Europe / North America, HVAC units, vents, skylights, hatches, aerials, water towers).
 // Every item is an instance in a ChunkedInstances set (one per item type), so only the roofs
 // near the camera are drawn. Items follow their building: height edits, damage, collapse,
@@ -22,7 +22,7 @@ const NON_FLAT = new Set(['gable', 'gabled', 'hip', 'hipped', 'pitched', 'pyrami
 
 // ---- texture atlas: 4 x 4 cells, one small canvas shared by every rigid item ------------------
 // (light cells sit together and the dark ones share the last row, so distant mip levels stay clean)
-const C = { WHITE: 0, RIBS: 1, CORR: 2, PLASTER: 3, DOOR: 4, WINDOW: 5, FAN: 6, LOUVRE: 7, CONCRETE: 8, FOLIAGE: 9, GLASS: 10, STAVES: 12, SOLAR: 14 };
+const C = { WHITE: 0, RIBS: 1, CORR: 2, PLASTER: 3, DOOR: 4, WINDOW: 5, FAN: 6, LOUVRE: 7, CONCRETE: 8, FOLIAGE: 9, GLASS: 10, STAVES: 12, BRICK: 13, SOLAR: 14 };
 const PAD = 0.07;                     // uv inset inside a cell so neighbours do not bleed in the mipmaps
 
 function drawAtlas(g, size) {
@@ -115,6 +115,11 @@ function drawAtlas(g, size) {
   cell(C.LOUVRE, () => {
     fill('#d9d8d3');
     for (let y = 7; y < 58; y += 7) { g.fillStyle = '#505355'; g.fillRect(6, y, 52, 3); g.fillStyle = '#f5f5f0'; g.fillRect(6, y + 3, 52, 1); }
+  });
+  cell(C.BRICK, () => {
+    fill('#9a938a');
+    for (let y = 0; y < 64; y += 5.33) for (let x = ((y / 5.33) & 1) * -6; x < 64; x += 12.8) { g.fillStyle = `hsl(${10 + R() * 10},${38 + R() * 14}%,${30 + R() * 16}%)`; g.fillRect(x + 0.5, y + 0.5, 11.8, 4.3); }
+    speck(90, 0.1, 30, 230, 3);
   });
   cell(C.STAVES, () => {
     for (let x = 0; x < 64; x += 5) { g.fillStyle = `hsl(${24 + R() * 6},${26 + R() * 10}%,${27 + R() * 15}%)`; g.fillRect(x, 0, 5, 64); g.fillStyle = 'rgba(0,0,0,0.32)'; g.fillRect(x, 0, 1, 64); }
@@ -217,11 +222,16 @@ class Geo {
 
 // ---- the models (metres, origin on the roof, facing +z) ---------------------------------------
 
-// Plastic water tank, 1 m across, on its concrete stand (50 triangles). Instance colour = the plastic.
+// Ribbed plastic water tank, 1 m across, on a brick-and-slab stand, with lid and feed pipe. Instance colour = the plastic.
 function tankGeo() {
-  const g = new Geo();
-  g.box(-0.56, 0, -0.56, 0.56, 0.34, 0.56, lin(0xb5b0a6), { cell: C.CONCRETE, lo: 0.78 });
-  g.lathe(0, 0, [[0.5, 0.34, 0.72], [0.5, 1.28, 1], [0.38, 1.5, 1.3], [0, 1.6, 1.5]], 8, WHITE, { tint: 1, cells: [C.RIBS, 0, 0] });
+  const g = new Geo(), pipe = lin(0xb9b6ac), line = [[0.48, 0.42, 0.66]];
+  for (const x of [-0.44, 0.24]) g.box(x, 0, -0.5, x + 0.2, 0.3, 0.5, lin(0xffffff), { cell: C.BRICK, top: false, lo: 0.75 });
+  g.box(-0.58, 0.3, -0.58, 0.58, 0.42, 0.58, lin(0xb5b0a6), { cell: C.CONCRETE, lo: 0.7, bottom: true });
+  for (let k = 0; k < 3; k++) { const y = 0.49 + k * 0.29; line.push([0.5, y, 0.82 + k * 0.06], [0.5, y + 0.19, 0.95 + k * 0.04], [0.465, y + 0.24, 0.6 + k * 0.05]); }
+  line.push([0.47, 1.36, 1], [0.21, 1.55, 1.25], [0.21, 1.63, 1.1], [0, 1.67, 1.4]);
+  g.lathe(0, 0, line, 10, WHITE, { tint: 1 });
+  g.lathe(0.55, 0.2, [[0.022, 0], [0.022, 1.42]], 3, pipe);
+  g.box(0.3, 1.4, 0.18, 0.57, 1.44, 0.22, pipe, { bottom: true });
   return g.build();
 }
 
@@ -309,11 +319,32 @@ function plantsGeo() {
   return g.build();
 }
 
-// Column stub with starter bars left sticking out for the floor that will be added one day.
+// Column stub with starter bars left sticking out for the floor that will be added one day: six of them, tied with
+// stirrups, each bent its own way, some ending in a hook.
 function rebarGeo() {
-  const g = new Geo(), rust = lin(0x55382a);
-  g.box(-0.16, 0, -0.16, 0.16, 0.5, 0.16, lin(0xa39f96), { cell: C.CONCRETE, lo: 0.8 });
-  for (const [x, z] of [[-0.1, -0.1], [0.1, -0.1], [0.1, 0.1], [-0.1, 0.1]]) g.lathe(x, z, [[0.022, 0.45], [0.022, 1.25 + (x * 3 + z) * 0.6]], 3, rust);
+  const g = new Geo(), rust = lin(0x5e3a26), R = (k) => { const s = Math.sin(k * 91.3) * 43758.5; return s - Math.floor(s); };
+  g.box(-0.17, 0, -0.17, 0.17, 0.62, 0.17, lin(0xa39f96), { cell: C.CONCRETE, lo: 0.72 });
+  const spots = [[-1, -1], [0, -1], [1, -1], [1, 1], [0, 1], [-1, 1]];
+  spots.forEach(([a, b], k) => {
+    let x = a * 0.12, z = b * 0.12, y = 0.6;
+    const tall = 0.75 + R(k) * 0.55, dx = (R(k + 9) - 0.5) * 0.2, dz = (R(k + 19) - 0.5) * 0.2;
+    for (let j = 0; j < 2; j++) {
+      const x1 = x + dx * (j + 1) * 0.5, z1 = z + dz * (j + 1) * 0.5, y1 = y + tall / 2, w = 0.011;
+      for (const [nx, nz] of [[1, 0], [0, 1]]) for (const s of [1, -1]) g.quad([x - nz * w * s, y, z + nx * w * s], [x + nz * w * s, y, z - nx * w * s], [x1 + nz * w * s, y1, z1 - nx * w * s], [x1 - nz * w * s, y1, z1 + nx * w * s], rust, { n: [nx * s, 0, nz * s] });
+      x = x1; z = z1; y = y1;
+    }
+    if (R(k + 31) > 0.5) g.box(x - 0.011, y - 0.011, z - 0.1, x + 0.011, y + 0.011, z + 0.011, rust, { bottom: true });
+  });
+  for (const y of [0.84]) for (const s of [-1, 1]) { g.box(-0.14, y, s * 0.135 - 0.006, 0.14, y + 0.012, s * 0.135 + 0.006, rust, { bottom: true }); g.box(s * 0.135 - 0.006, y, -0.14, s * 0.135 + 0.006, y + 0.012, 0.14, rust, { bottom: true }); }
+  return g.build();
+}
+
+// Walls of a room somebody started: an L of bare brickwork in steps, toothed where work stopped, a few bricks left lying.
+function brickworkGeo() {
+  const g = new Geo(), W = lin(0xffffff), o = { cell: C.BRICK, lo: 0.8, topCell: C.CONCRETE, topCol: lin(0xa8a196) };
+  [[-1.5, 1.55], [-1.0, 1.3], [-0.5, 1.3], [0, 0.95], [0.5, 0.7], [1.0, 0.4]].forEach(([x, h]) => g.box(x, 0, -0.065, x + 0.5, h, 0.065, W, o));
+  [[0.065, 1.55], [0.56, 1.1], [1.05, 0.65]].forEach(([z, h]) => g.box(-1.5, 0, z, -1.37, h, z + 0.495, W, o));
+  for (const [x, z, n] of [[0.5, 0.7, 3], [0.8, 0.95, 2], [0.1, 1.0, 1]]) g.box(x, 0, z, x + 0.5, n * 0.075, z + 0.24, W, { cell: C.BRICK, lo: 0.7 });
   return g.build();
 }
 
@@ -384,7 +415,8 @@ const TYPES = [
   { name: 'stair', geo: stairGeo, max: 1500, radius: 256, shadow: true, hide: 0.62, span: 0.3, bits: 2, kind: 'rubble' },
   { name: 'laundry', geo: laundryGeo, max: 1200, radius: 192, cloth: true, hide: 0.2, span: 0.15, tear: 28, bits: 2 },
   { name: 'plants', geo: plantsGeo, max: 1200, radius: 192, hide: 0.45, span: 0.3, tear: 52, bits: 1, kind: 'leaf' },
-  { name: 'rebar', geo: rebarGeo, max: 1500, radius: 192, hide: 0.6, span: 0.3 },
+  { name: 'rebar', geo: rebarGeo, max: 1500, radius: 128, hide: 0.6, span: 0.3 },
+  { name: 'brickwork', geo: brickworkGeo, max: 700, radius: 224, hide: 0.55, span: 0.3, bits: 2, kind: 'rubble' },
   { name: 'dish', geo: dishGeo, max: 1000, radius: 192, hide: 0.2, span: 0.2, tear: 45, bits: 1 },
   { name: 'ac', geo: acGeo, max: 1200, radius: 192, hide: 0.5, span: 0.3 },
   { name: 'tin', geo: tinGeo, max: 1000, radius: 256, hide: 0.2, span: 0.15, tear: 28, bits: 3 },
@@ -411,6 +443,8 @@ const CLOTH_C = CLOTH_HEX.map(K);
 // chance of each kind of item per suitable roof (tanks: [colour, share, …])
 const PROFILE = {
   sa: { stair: 0.85, tank: 1, tanks: [TANK.black, 0.55, TANK.blue, 0.3, TANK.white, 0.1, TANK.green, 0.05], laundry: 0.6, plants: 0.45, rebar: 0.3, dish: 0.35, ac: 0.3, tin: 0.22, solar: 0.07 },
+  // Bangladesh: everybody means to add a floor, and every roof is a garden
+  bd: { stair: 0.92, tank: 1, tanks: [TANK.black, 0.62, TANK.blue, 0.22, TANK.white, 0.1, TANK.green, 0.06], laundry: 0.72, plants: 0.72, rebar: 0.55, brick: 0.24, dish: 0.3, ac: 0.3, tin: 0.34, solar: 0.14 },
   mena: { stair: 0.7, tank: 0.8, tanks: [TANK.white, 0.6, TANK.black, 0.2, TANK.steel, 0.2], laundry: 0.3, plants: 0.2, rebar: 0.26, dish: 0.7, ac: 0.5, solar: 0.3 },
   latam: { stair: 0.4, tank: 0.75, tanks: [TANK.black, 0.65, TANK.blue, 0.2, TANK.white, 0.15], laundry: 0.5, plants: 0.3, rebar: 0.34, dish: 0.25, tin: 0.2, solar: 0.08 },
   mix: { stair: 0.5, tank: 0.5, tanks: [TANK.steel, 0.4, TANK.blue, 0.25, TANK.black, 0.2, TANK.white, 0.15], laundry: 0.3, plants: 0.3, rebar: 0.12, dish: 0.25, ac: 0.45, tin: 0.12, solar: 0.2 },
@@ -533,7 +567,7 @@ export class Rooftops {
   _populate() {
     const city = this.city, list = city.buildings?.list;
     if (!list || !list.length) return;
-    const lat = city.lat ?? 0, lon = city.lon ?? 0, P = PROFILE[regionOf(lat, lon)], west = !!P.west;
+    const lat = city.lat ?? 0, lon = city.lon ?? 0, P = PROFILE[city.dhaka ? 'bd' : regionOf(lat, lon)], west = !!P.west;
     const faceEq = lat < 0 ? Math.PI : 0;                                      // panels look towards the equator
     const dishAz = faceEq + (((Math.abs(lon) * 7.3) % 1) - 0.5) * 1.2;         // every dish in town looks at the same satellite
     let tall = 0;
@@ -678,7 +712,7 @@ export class Rooftops {
       }
 
       // -- starter bars at the corners of roofs that expect another storey
-      if (P.rebar && F <= 7 && ring.length <= 48 && rnd() < P.rebar * (b.estimated ? 1.2 : 0.8)) {
+      if (P.rebar && F <= (P.brick ? 9 : 7) && ring.length <= 48 && rnd() < P.rebar * (b.estimated ? 1.2 : 0.8)) {
         const n = ring.length >> 1, s = 0.9 + rnd() * 0.3;
         let made = 0;
         for (let i = 0; i < n && made < 5; i++) {
@@ -698,6 +732,9 @@ export class Rooftops {
           made++;
         }
       }
+
+      // -- the first walls of the next storey
+      if (P.brick && A > 90 && F <= 8 && rnd() < P.brick && spotBox(1.6, 1.0, 0.35, ang)) { put(T.brickwork, px, pz, prot + (rnd() < 0.5 ? Math.PI : 0), 1, 1, 1, null); claim(px, pz, 1.5); }
 
       // -- washing lines
       if (P.laundry && A > 45 && rnd() < P.laundry) {

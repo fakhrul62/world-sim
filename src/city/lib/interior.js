@@ -4,7 +4,7 @@
 // lands: side walls, back wall with a door and a picture, floor, ceiling lamp, one piece of furniture
 // standing free in the room, curtains or blinds just behind the glass. Everything is procedural (no
 // texture lookups), so it can sit behind a real branch and costs nothing beyond `near` = 0.
-import { Fn, If, hash, vec2, vec3, float, mix, step, smoothstep, floor, fract, abs, min, max, sin, dot, length } from 'three/tsl';
+import { Fn, If, hash, vec2, vec3, float, mix, step, smoothstep, floor, fract, abs, min, max, sin, cos, atan, dot, length } from 'three/tsl';
 
 export const HOME = 0, OFFICE = 1, STORE = 2;
 
@@ -82,7 +82,12 @@ export const interior = Fn(([p, room, dir, key, lamp, day, kind, near]) => {
     // the lamp itself: a globe at home, strips in offices and shops
     const strip = step(abs(fract(q.z.mul(0.5)).sub(0.5)), 0.08).mul(step(0.35, q.x)).mul(step(q.x, room.x.sub(0.35)));
     const globe = step(length(q.xz.sub(room.xz.mul(0.5))), 0.24);
-    lit.addAssign(lamp.mul(mix(strip, globe, home)).mul(flat).mul(s.y).mul(hit.oneMinus()).mul(1.5));
+    lit.addAssign(lamp.mul(mix(strip, globe.mul(step(0.5, rnd(27))), home)).mul(flat).mul(s.y).mul(hit.oneMinus()).mul(1.5));
+    // homes: a ceiling fan, and in every other room a tube light on the back wall instead of the globe
+    const tf2 = room.y.sub(0.42).sub(p.y).div(max(dir.y, 1e-3)), fan = vec2(p.x.add(dir.x.mul(tf2)), dir.z.mul(tf2)).sub(room.xz.mul(vec2(0.5, 0.36))).toVar(), fr = length(fan);
+    const blade = step(0.8, cos(atan(fan.y, fan.x).mul(3.0).add(rnd(28).mul(6.0)))).mul(step(fr, 0.62)).max(step(fr, 0.11)).mul(step(0.001, dir.y)).mul(step(tf2, t)).mul(home);
+    lit.assign(mix(lit, vec3(0.16, 0.11, 0.08).mul(sky.add(lamp.mul(0.5))), blade));
+    lit.addAssign(lamp.mul(inBox(q, room.x.mul(0.3), room.x.mul(0.3).add(1.15), 2.28, 2.34)).mul(back).mul(hit.oneMinus()).mul(step(rnd(27), 0.5)).mul(home).mul(2.2));
 
     // ---- curtains (homes) and blinds (offices) right behind the glass ----
     const open = rnd(20).mul(1.25), half = room.x.mul(0.5);
@@ -91,7 +96,7 @@ export const interior = Fn(([p, room, dir, key, lamp, day, kind, near]) => {
     const fabric = mix(vec3(0.78, 0.74, 0.66), vec3(rnd(21), rnd(22), rnd(23)).mul(0.5).add(0.25), step(0.45, rnd(24))).mul(fold);
     const low = room.y.sub(rnd(25).mul(rnd(26)).mul(2.6)), blind = smoothstep(low, low.add(0.03), p.y).mul(office);
     const slat = smoothstep(0.0, 0.35, fract(p.y.mul(16.0))).mul(0.4).add(0.6);
-    const veil = mix(fabric, vec3(0.7, 0.7, 0.67).mul(slat), office).mul(day.mul(0.42).add(lamp.mul(0.5)));
+    const veil = mix(fabric, vec3(0.7, 0.7, 0.67).mul(slat), office).mul(day.mul(0.34).add(lamp.mul(0.5)));
     lit.assign(mix(lit, veil, max(drawn, blind)));
 
     out.assign(mix(out, lit, near));

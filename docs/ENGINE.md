@@ -82,15 +82,15 @@ Emit these when you own the cause; listen (defensively) when you care:
 
 ## Shared libraries (`src/city/lib/`, read them, they are short)
 
-- `textures.js`: `pbr(name, { normal, arm })` -> `{ map, normalMap, armMap }` real photographed CC0 materials
-  (1 uv unit = one tile, about 2 m of surface). Names in `PBR_NAMES`: asphalt_02, asphalt_04, aerial_asphalt_01,
-  concrete_floor_01, dirty_concrete, brushed_concrete, concrete_pavers, brick_pavement_02, painted_plaster_wall,
-  grey_plaster_02, damaged_plaster, plaster_brick_01, beige_wall_001, blue_plaster_weathered, brick_wall_001,
-  concrete_block_wall, corrugated_iron_02, rusty_corrugated_iron, painted_metal_shutter, leafy_grass,
-  sparse_grass, park_dirt, dirt_floor, brown_mud_02, mud_cracked_dry_03, bark_brown_02, rubble, concrete_debris,
-  gravel_concrete, rusty_metal_02, metal_plate, clay_roof_tiles_02, coast_sand_01, forest_leaves_02,
-  concrete_tile_facade. Also `smoothNoise()`, `whiteNoise()` (tileable noise textures), `canvasTexture(size, draw)`.
-  Each loaded 512px map costs ~1.4 MB of GPU memory (5.5 MB at 1k on high/ultra): load only what you use.
+- `textures.js`: `pbr(name, { normal, arm })` -> `{ map, normalMap, armMap }` surfaces computed in code by the recipes in
+  `scans.js` (in workers, no image files; 1 uv unit = one tile, about 2 m). Names in `PBR_NAMES`:
+  painted_plaster_wall, grey_plaster_02, damaged_plaster, plaster_brick_01, brick_wall_001,
+  concrete_tile_facade, brushed_concrete, dirty_concrete, concrete_floor_01, gravel_concrete,
+  corrugated_iron_02, clay_roof_tiles_02, rubble, bark_brown_02, concrete_pavers, asphalt_02,
+  asphalt_04, park_dirt, dirt_floor, sparse_grass, leafy_grass.
+  Also `smoothNoise()`, `whiteNoise()` (tileable noise textures), `canvasTexture(size, draw)`.
+  Each 512px map costs ~1.4 MB of GPU memory (5.5 MB at 1k on high/ultra): load only what you use.
+- `shopboards.js`: Bangla/English shop signs drawn on one canvas atlas (Dhaka facades).
 - `surface.js`: `weatherSurface(city, albedo, { wuv, xz, puddles, wetDark, gloss })` -> `{ color, specular, shininess, wet, rain, puddle }`
   for a `MeshPhongNodeMaterial` (cloud shadow, wet darkening, flood silt, puddles that mirror the sky, rain dimples).
   `weatherDim(city, wuv)` (cheap brightness factor), `wuvLocal(city)`, `wuvAt(city, xzNode)`, `weatherAt`,
@@ -101,6 +101,7 @@ Emit these when you own the cause; listen (defensively) when you care:
 
 - `bodywork.js` + `clearcoat.js`: vehicle geometry kit (lofted shells, patches that follow the skin, wheels) and the paint / glass /
   chrome material. `vehicleGeometry(kind, { lod, wheels, driver })` in `vehicles.js` builds a kind at detail 0 (close up), 1 or 2 (far).
+- `figure.js`: the pedestrian body (three levels of detail), its garments (`WEAR` flags) and the material that dresses and walks it in the vertex shader.
 - `foliage.js`: tree and shrub models (three levels of detail) and the leaf material, using the atlas in `public/textures/foliage`.
 
 Weather textures (64x64 over the patch, u east, v south): `city.weatherTex` RGBA = rain (0..1 = 0..300 mm/h),

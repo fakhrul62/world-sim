@@ -35,15 +35,17 @@ Open http://localhost:5317. Chrome or Edge 121+ recommended (WebGPU).
 
 ## Close-up realism (second pass)
 
-- Buildings: facade styles (plaster apartments with balconies, exposed brick, commercial blocks, glass towers, weathered low-rise, tin sheds), ground-floor shops, rooms with depth behind every window near the camera, 3D balconies, ledges, window frames and AC units, thick parapets, scanned concrete / tin / tile roofs, staged storm damage, flood tide lines
+- Buildings: facade styles (plaster apartments with balconies, exposed brick, commercial blocks, glass towers, weathered low-rise, tin sheds), ground-floor shops, rooms with depth behind every window near the camera, 3D balconies, ledges, window frames and AC units, thick parapets, procedural concrete / tin / tile roofs, staged storm damage, flood tide lines
+- Dhaka: recessed and caged balconies, parking storeys, washing, sunshades, drainpipes, awnings, Bangla/English shop boards, mosques with onion domes and minarets, rebar and half-built brickwork on the roofs, all modelled in code
+- Walking: a rigged character sculpted, skinned, textured and animated in code (src/game/body.js, character.js), no model files
 - Rooftops: water tanks, stair heads, laundry, rebar stubs, dishes, AC units, by region
 - Real names on real buildings: shop, bank, school and mosque signs from OpenStreetMap, street-name plates, hoardings
-- Roads: scanned asphalt, worn markings, kerbs and footpaths, medians, crossings, live traffic signals, lamps, utility poles and wires
+- Roads: procedural weathered asphalt, worn markings, kerbs and footpaths, medians, crossings, live traffic signals, lamps, utility poles and wires
 - Vehicles by region (cycle rickshaws, auto-rickshaws, motorbikes, buses, trucks …), figures with walk animation, three tree species per climate with local wind sway
 - Weather: gusty wind field, layered rain with splashes, lightning bolts, fog, wet ground and puddles that dry over minutes; flood water with flow, foam, silt; cyclone and tornado with debris
 - Real world panel: Street View / Google Maps / Google Earth / OpenStreetMap links for any selected thing, real photos nearby (Wikimedia Commons), Wikipedia nearby, mapped building heights via Overpass
 - Sound (synthesised), optional bloom and ambient occlusion on stronger GPUs
-- Materials are CC0 scans from Poly Haven (`scripts/fetch-textures.mjs`); engine conventions are in `docs/ENGINE.md`
+- Surface materials are computed in code (`src/city/lib/scans.js`), no image files; engine conventions are in `docs/ENGINE.md`
 
 ## Controls
 

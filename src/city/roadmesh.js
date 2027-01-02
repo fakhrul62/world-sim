@@ -18,7 +18,7 @@ const LANE_W = 3.2;
 const WHITE = [0.78, 0.78, 0.75], YELLOW = [0.8, 0.6, 0.1], DARK = [0.06, 0.06, 0.065];
 const SOUTH_ASIA = new Set(['BGD', 'IND', 'PAK', 'LKA', 'NPL', 'BTN']);
 const YELLOW_CENTRE = new Set(['USA', 'CAN', 'MEX', 'BRA', 'ARG', 'CHL', 'COL', 'PER', 'VEN', 'ECU', 'BOL', 'PRY', 'URY', 'GTM', 'HND', 'SLV', 'NIC', 'CRI', 'PAN', 'CUB', 'DOM', 'PRI']);
-// mean brightness (linear) of the photographed materials, so a texture only adds relative detail
+// mean brightness (linear) of the surface materials, so a texture only adds relative detail
 const MEAN = { asphalt_02: 0.101, asphalt_04: 0.226, park_dirt: 0.139, concrete_pavers: 0.118 };
 const LUM = vec3(0.3, 0.59, 0.11);
 
@@ -143,7 +143,9 @@ function pavementMaterial(city, paintColor) {
   const tl = dot(t, LUM);
   const n = texture(smoothNoise(), xz.div(31.0));
   const fade = near.mul(0.82).add(0.2);
-  const pave = vec3(0.32, 0.305, 0.285).mul(mix(vec3(1.0), mix(vec3(tl), t, 0.55), fade));
+  // Dhaka lays its footpaths in red brick, under a film of dust
+  const ground = city.dhaka ? mix(vec3(0.36, 0.2, 0.135), vec3(0.34, 0.3, 0.25), smoothstep(0.35, 0.7, n.g.mul(0.6).add(n.r.mul(0.4)))) : vec3(0.32, 0.305, 0.285);
+  const pave = ground.mul(mix(vec3(1.0), mix(vec3(tl), t, 0.55), fade));
   // kerb stones: plain concrete, or painted in blocks where that is the custom
   const kerb = step(fp.x, float(0.3));
   const block = step(0.5, fract(fp.y.div(2.4)));

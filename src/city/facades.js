@@ -1,29 +1,34 @@
 // What stands proud of the walls: cornices and copings, storey ledges, sun shades, window frames with sills,
-// balconies with railings and AC units. Real geometry, but only near the camera: every building's parts are worked
+// balconies with railings and AC units; in Bangladesh also iron cages, washing, concrete sunshades, columns, drainpipes,
+// shop awnings, steps and signboards. Real geometry, but only near the camera: every building's parts are worked
 // out from the shared facade layout (buildings.js) when the camera first comes close, kept as plain matrices, and
 // the nearest buildings are copied into one instanced mesh per part type whenever the camera has moved on.
 //
 // Buildings change under it: height edits, damage, collapse, repair and paint simply drop the kept matrices, so
 // the parts are worked out again from the building as it now stands.
 import * as THREE from 'three/webgpu';
-import { attribute, vec3, float, mix, max, instanceColor } from 'three/tsl';
+import { attribute, vec2, vec3, float, mix, max, smoothstep, instanceColor, positionLocal, texture, uv } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { weatherDim, wuvLocal } from './lib/surface.js';
-import { FLOOR_H, PARAPET, LAYOUT, BALCONY_DOOR, STREET_DOOR, hasBalcony, hasDoor } from './buildings.js';
+import { smoothNoise } from './lib/textures.js';
+import { boardAtlas, COLS, ROWS } from './lib/shopboards.js';
+import { FLOOR_H, SHOP_H, PARAPET, LAYOUT, LOGGIA, BALCONY_DOOR, STREET_DOOR, hasBalcony, hasDoor, isFlush } from './buildings.js';
 
 const STEP = 9;                       // metres the camera moves before the drawn set is refreshed
 const HIDE_ALT = 260;                 // camera height (m above the ground) beyond which nothing is drawn
 const BALCONY_D = 1.15;               // balcony depth
 
-// per quality tier: instance budgets and draw distances (m) of [trim, frame, bars, solid front, ac, veil]
+// per quality tier: instance budgets and draw distances (m) of
+// [trim, frame, bars, solid front, ac, veil, cage, washing, awning, signboard, pipe]
 const TIER = {
-  low: { max: [1800, 0, 200, 200, 200, 400], r: [90, 0, 22, 90, 60, 90] },
-  medium: { max: [6000, 2600, 500, 500, 600, 1200], r: [170, 75, 38, 170, 90, 170] },
-  high: { max: [11000, 6000, 1200, 1000, 1400, 2400], r: [240, 120, 70, 240, 140, 240] },
-  ultra: { max: [17000, 10000, 2400, 1600, 2400, 4000], r: [320, 170, 100, 320, 200, 320] },
+  low: { max: [1800, 0, 200, 200, 200, 400, 0, 100, 100, 150, 0], r: [90, 0, 22, 90, 60, 90, 0, 40, 90, 90, 0] },
+  medium: { max: [6500, 2600, 400, 500, 600, 1600, 260, 260, 260, 360, 500], r: [150, 75, 34, 150, 80, 170, 34, 70, 130, 150, 80] },
+  high: { max: [13000, 6000, 1000, 1000, 1400, 3200, 700, 700, 600, 800, 1200], r: [240, 120, 65, 240, 140, 240, 60, 120, 200, 220, 130] },
+  ultra: { max: [20000, 10000, 2000, 1600, 2400, 5000, 1500, 1400, 1000, 1400, 2400], r: [320, 170, 90, 320, 200, 320, 85, 170, 280, 320, 190] },
 };
-// VEIL replaces BARS farther out: bars thinner than a pixel would break up into dashes, a see-through panel does not
-const TRIM = 0, FRAME = 1, BARS = 2, SOLID = 3, AC = 4, VEIL = 5;
+// VEIL replaces BARS and CAGE farther out: bars thinner than a pixel would break up into dashes, a see-through panel does not
+const TRIM = 0, FRAME = 1, BARS = 2, SOLID = 3, AC = 4, VEIL = 5, CAGE = 6, WASH = 7, AWNING = 8, SIGN = 9, PIPE = 10;
+const NAMES = ['trim', 'frames', 'railings', 'solid-railings', 'ac', 'far-railings', 'cages', 'washing', 'awnings', 'signboards', 'pipes'];
 
 // ---- part geometry: x along the wall, y up, z out of the wall ------------------------------------
 
@@ -46,6 +51,28 @@ function bar(w, h, x, y, z, color) {
   g.setAttribute('tint', new THREE.Float32BufferAttribute(new Array(n).fill(0), 1));
   return g;
 }
+/** Flat shape with one colour, seen from both sides: triangles as [x, y, z] corners. */
+function sheet(tris, color, tint = 0) {
+  const P = [], N = [], c = new THREE.Color(color), a = new THREE.Vector3(), b = new THREE.Vector3(), n = new THREE.Vector3();
+  for (const [p, q, r] of tris) {
+    n.crossVectors(a.fromArray(q).sub(b.fromArray(p)), new THREE.Vector3().fromArray(r).sub(b)).normalize();
+    P.push(...p, ...q, ...r, ...p, ...r, ...q);
+    for (let k = 0; k < 6; k++) { const s = k < 3 ? 1 : -1; N.push(n.x * s, n.y * s, n.z * s); }
+  }
+  const g = new THREE.BufferGeometry(), m = P.length / 3;
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: m }, () => [c.r, c.g, c.b]).flat(), 3));
+  g.setAttribute('tint', new THREE.Float32BufferAttribute(new Array(m).fill(tint), 1));
+  return g;
+}
+/** A piece of washing: outline widths (share of w) from the line down, hanging in folds. */
+function garment(x, w, h, rows, color, tint) {
+  const tris = [], n = 6, at = (i, j) => { const [hw, drop] = rows[j], u = i / n - 0.5; return [x + u * w * hw, -drop * h, Math.sin(u * 15 + x * 7) * 0.035 * (0.3 + drop) + drop * 0.03]; };
+  for (let j = 0; j + 1 < rows.length; j++) for (let i = 0; i < n; i++) tris.push([at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)], [at(i, j + 1), at(i + 1, j), at(i, j)]);
+  return sheet(tris, color, tint);
+}
+
 const GEOMETRY = [
   () => box(1, 1, 1, 0, 0, 0.5),                                              // trim: unit box, back face on the wall
   () => mergeGeometries([                                                     // frame around a 1 x 1 opening, origin at its lower middle
@@ -85,7 +112,51 @@ const GEOMETRY = [
     const D = BALCONY_D, front = bar(1, 1.02, 0, 0.51, D - 0.05, 0x23262a), side = (s) => bar(D - 0.05, 1.02, 0, 0.51, 0, 0x23262a).rotateY(Math.PI / 2).translate(s * 0.49, 0, D / 2);
     return mergeGeometries([front, side(-1), side(1)]);
   },
+  () => {                                                                     // iron cage from slab to slab, 1 m wide, 2.72 m high: bars, rails and a row of diamonds
+    const m = 0x2b2624, D = BALCONY_D, H = 2.72, z = D - 0.05, g = [];
+    for (const y of [0.05, 0.95, 1.45, H - 0.04]) { g.push(box(1, 0.035, 0.035, 0, y, z, m, 0)); for (const s of [-1, 1]) g.push(box(0.012, 0.035, D, s * 0.49, y, D / 2, m, 0)); }
+    for (let k = 0; k <= 16; k++) g.push(bar(k % 8 ? 0.0055 : 0.012, H, -0.49 + (0.98 * k) / 16, H / 2, z, m));
+    for (const s of [-1, 1]) for (let k = 1; k <= 7; k++) g.push(bar(0.018, H, 0, H / 2, 0, m).rotateY(Math.PI / 2).translate(s * 0.49, 0, (D * k) / 8 - 0.03));
+    for (let k = 0; k < 8; k++) { const x = -0.42875 + k * 0.1225; for (const s of [-1, 1]) for (const e of [-1, 1]) g.push(sheet([[[x + s * 0.058, 1.2 - 0.008, z], [x + s * 0.058, 1.2 + 0.008, z], [x, 1.2 + e * 0.235, z]]], m)); }
+    return mergeGeometries(g);
+  },
+  () => mergeGeometries([                                                     // a line of washing, 2.5 m
+    box(2.5, 0.008, 0.008, 0, 0, 0, 0xd8d4c8, 0),
+    garment(-0.98, 0.5, 0.72, [[0.5, 0], [1, 0.06], [1.02, 0.2], [0.68, 0.24], [0.66, 0.9], [0.7, 1]], 0xe9e6dc, 0),
+    garment(-0.42, 0.42, 1.05, [[1, 0], [1, 0.5], [0.96, 1]], 0xffffff, 1),
+    garment(0.12, 0.5, 0.66, [[0.5, 0], [1, 0.06], [1.02, 0.2], [0.68, 0.24], [0.66, 0.9], [0.7, 1]], 0x2f4a78, 0),
+    garment(0.82, 0.74, 1.3, [[1, 0], [0.98, 0.5], [1, 1]], 0xffffff, 1),
+  ]),
+  () => {                                                                     // awning over a shop front, 1 m wide: striped cloth on two stays
+    const g = [], n = 10, D = 1.15, drop = 0.42;
+    for (let k = 0; k < n; k++) {
+      const a = -0.5 + k / n, b = a + 1 / n, c = (a + b) / 2, sag = 0.05, own = k & 1;
+      g.push(sheet([[[a, -sag - drop / 2, D / 2], [b, -sag - drop / 2, D / 2], [b, 0, 0]], [[a, -sag - drop / 2, D / 2], [b, 0, 0], [a, 0, 0]], [[a, -drop, D], [b, -drop, D], [b, -sag - drop / 2, D / 2]], [[a, -drop, D], [b, -sag - drop / 2, D / 2], [a, -sag - drop / 2, D / 2]],
+        [[a, -drop - 0.13, D + 0.01], [b, -drop - 0.13, D + 0.01], [b, -drop, D]], [[a, -drop - 0.13, D + 0.01], [b, -drop, D], [a, -drop, D]], [[a, -drop - 0.13, D + 0.01], [c, -drop - 0.19, D + 0.01], [b, -drop - 0.13, D + 0.01]]], own ? 0xe8e2d0 : 0xffffff, own ? 0 : 1));
+    }
+    for (const s of [-0.48, 0.48]) g.push(sheet([[[s, -0.75, 0.02], [s, -0.79, 0.02], [s, -drop, D]], [[s - 0.005, -0.77, 0.02], [s + 0.005, -0.77, 0.02], [s, -drop, D]]], 0x3a3a3a));
+    return mergeGeometries(g);
+  },
+  () => {                                                                     // signboard: unit face with an edge, 0.1 m deep
+    const g = new THREE.BoxGeometry(1, 1, 1).translate(0, 0, 0.5), t = g.attributes.uv, n = g.attributes.normal;
+    for (let i = 0; i < t.count; i++) if (n.getZ(i) < 0.5) t.setXY(i, 0.01, 0.5);        // the edges take the ground colour
+    return g;
+  },
+  () => {                                                                     // plastic drainpipe with couplings, 1 m tall (stretched to size), a floor trap at the foot
+    const g = [];
+    for (const [r, h, y] of [[0.055, 1, 0.5], [0.07, 0.012, 0.12], [0.07, 0.012, 0.37], [0.07, 0.012, 0.62], [0.07, 0.012, 0.87]]) {
+      const c = new THREE.CylinderGeometry(r, r, h, 7, 1, true).toNonIndexed().translate(0, y, 0.09), n = c.attributes.position.count;
+      c.deleteAttribute('uv');
+      c.setAttribute('color', new THREE.Float32BufferAttribute(new Array(n * 3).fill(1), 3)); c.setAttribute('tint', new THREE.Float32BufferAttribute(new Array(n).fill(1), 1));
+      g.push(c);
+    }
+    return mergeGeometries(g);
+  },
 ];
+// colours of cloth, awnings and pipes
+const DYES = [0xb5302a, 0x2c6a9c, 0xd9a02b, 0x3c7d52, 0xa83f6e, 0xd8cfb8, 0x6a4a8c, 0xd06a2e].map((h) => new THREE.Color(h).toArray());
+const TARPS = [0x2f6fb0, 0xb5302a, 0x2f7d4a, 0xc98a22, 0x8a3b2a, 0x2b8c8c].map((h) => new THREE.Color(h).toArray());
+const PIPES = [0x8d8a80, 0x6b4a36, 0xa9a596].map((h) => new THREE.Color(h).toArray());
 
 function rnd(a, b, c) {
   const s = Math.sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453;
@@ -109,18 +180,30 @@ export class Facades {
 
     const mat = (this.mat = new THREE.MeshLambertNodeMaterial());
     // the renderer multiplies by the instance colour afterwards; cancel it where tint = 0
-    mat.colorNode = attribute('color', 'vec3').mul(mix(vec3(1.0).div(max(instanceColor, vec3(0.03))), vec3(1.0), attribute('tint', 'float'))).mul(weatherDim(city, wuvLocal(city), 0.2));
+    const at = vec2(positionLocal.x.add(positionLocal.z), positionLocal.y), runs = texture(smoothNoise(), vec2(at.x.div(2.1), at.y.div(15.0))), spots = texture(smoothNoise(), at.div(4.7));
+    const own = attribute('tint', 'float'), grime = mix(float(1), runs.g.mul(0.62).add(spots.b.mul(0.5)).add(0.4).min(1.05).mul(mix(float(1), float(0.42), smoothstep(0.52, 0.74, runs.g.mul(0.6).add(spots.r.mul(0.4))))), own.mul(city.dhaka ? 1 : 0.45));
+    mat.colorNode = attribute('color', 'vec3').mul(mix(vec3(1.0).div(max(instanceColor, vec3(0.03))), vec3(1.0), own)).mul(grime).mul(weatherDim(city, wuvLocal(city), 0.2));
     const veil = (this.veil = new THREE.MeshLambertNodeMaterial({ transparent: true, depthWrite: false }));
     veil.colorNode = mat.colorNode;
     veil.opacityNode = float(0.3);
+    // signboards: the instance colour carries the cell of the atlas in its red channel, so it is divided out again
+    let board = null;
+    if (city.dhaka) {
+      board = this.board = new THREE.MeshLambertNodeMaterial();
+      this.atlas = boardAtlas(city.app.quality.tier === 'high' || city.app.quality.tier === 'ultra');
+      const id = instanceColor.r.mul(64.0).sub(1.0).round(), cell = vec2(id.mod(COLS), id.div(COLS).floor()), t = uv().mul(vec2(0.97, 0.94)).add(vec2(0.015, 0.03));
+      const paint = texture(this.atlas, vec2(cell.x.add(t.x).div(COLS), float(1).sub(cell.y.add(t.y.oneMinus()).div(ROWS)))).rgb;
+      board.colorNode = paint.div(max(instanceColor, vec3(0.01))).mul(weatherDim(city, wuvLocal(city), 0.15));
+      board.emissiveNode = paint.mul(city.uNight).mul(0.55);
+    }
     this.meshes = GEOMETRY.map((make, t) => {
-      if (!cfg.max[t]) return null;
-      const mesh = new THREE.InstancedMesh(make(), t === VEIL ? veil : mat, cfg.max[t]);
-      mesh.name = 'facade-' + ['trim', 'frames', 'railings', 'solid-railings', 'ac', 'far-railings'][t];
+      if (!cfg.max[t] || (t > VEIL && !city.dhaka)) return null;
+      const mesh = new THREE.InstancedMesh(make(), t === VEIL ? veil : t === SIGN ? board : mat, cfg.max[t]);
+      mesh.name = 'facade-' + NAMES[t];
       mesh.setColorAt(0, new THREE.Color(1, 1, 1));
       mesh.count = 0;
       mesh.frustumCulled = false;
-      mesh.castShadow = t !== FRAME && t !== VEIL && city.app.quality.tier !== 'low';
+      mesh.castShadow = t !== FRAME && t !== VEIL && t !== PIPE && t !== SIGN && city.app.quality.tier !== 'low';
       mesh.receiveShadow = true;
       city.group.add(mesh);
       return mesh;
@@ -162,7 +245,9 @@ export class Facades {
       put(TRIM, w, w.len / 2, y + h / 2, w.len + d * 2, h, d, c);
     };
 
-    const rows = b.rows, glassy = !!L.curtain;
+    const rows = b.rows, glassy = !!L.curtain, dhaka = !!this.city.dhaka, lived = dhaka && (b.style === 0 || b.style === 1 || b.style === 4);
+    const any = (list, x, y, z) => list[(rnd(x, y, z) * list.length) | 0];
+    const solidFront = rnd(b.cx, b.cz, 11) >= (dhaka ? 0.68 : 0.55), grey = [0.34 * soot, 0.325 * soot, 0.3 * soot];
     for (const w of b.walls) {
       if (w.len < 1.2 || (w.blank && w.len >= 1.9)) continue;                 // nothing on party walls
       // ---- horizontal lines: cornice and coping, first floor, top storey ----
@@ -177,12 +262,18 @@ export class Facades {
       if (glassy) {
         // mullion fins from the first floor line to the roof
         const y0 = b.vBase, y1 = Math.min(b.vBase + rows * FLOOR_H, roof);
-        if (y1 > y0 + 1) for (let k = 0; k <= w.bays; k++) if (!lost(w, k)) put(TRIM, w, k * w.bw, (y0 + y1) / 2, 0.07, y1 - y0, 0.14, metal);
+        if (y1 > y0 + 1) {
+          for (let k = 0; k <= w.bays; k++) if (!lost(w, k)) put(TRIM, w, k * w.bw, (y0 + y1) / 2, 0.075, y1 - y0, k % 3 ? 0.2 : 0.34, metal);
+          for (let row = 0; row < rows; row++) for (const at of [L.sill, L.head]) { const y = y0 + row * FLOOR_H + at; if (y < y1) ledge(w, y - 0.03, 0.06, 0.13, metal); }
+        }
         continue;
       }
+      if (dhaka && !L.ribbon) this._frame(b, w, { put, lived, roof, tone, pale, grey, soot, any });
+      if (dhaka && b.hasShop && w.s >= 0) this._shopfront(b, w, { put, clear, grey, pale, soot, any });
       for (let row = 0; row < rows; row++) {
         const y = b.vBase + row * FLOOR_H;
         if (y + FLOOR_H * 0.8 > roof) break;
+        if (lived && row > 0) ledge(w, y - 0.1, 0.17, 0.06, b.style === 1 ? grey : pale);        // the edge of the floor slab
         if (L.ribbon) {
           ledge(w, y + L.head + 0.04, 0.09, 0.5, pale); ledge(w, y + L.sill - 0.1, 0.08, 0.1, pale);
           continue;
@@ -190,7 +281,12 @@ export class Facades {
         for (let bay = 0; bay < w.bays; bay++) {
           const id = row * 64 + bay, bal = hasBalcony(w, bay, row), isDoor = hasDoor(b, bay, row), O = isDoor ? STREET_DOOR : bal ? BALCONY_DOOR : L;
           const s = (bay + (O.x0 + O.x1) / 2) * w.bw, width = (O.x1 - O.x0) * w.bw;
-          if (lost(w, id)) continue;
+          if (lost(w, id) || (b.park && row === 0)) continue;
+          if (L.arch && !isDoor) continue;                                     // arches have their own surround
+          if (lived && !isDoor) {
+            this._flat(b, w, bay, row, y, { put, clear, bal, O, s, width, solidFront, tone, pale, grey, any, south });
+            continue;
+          }
           if (isDoor) {
             if (clear(w, s, 1, y + 2.3, y + 2.6)) put(TRIM, w, s, y + 2.5, width + 0.7, 0.1, 0.75, pale);       // canopy
             continue;
@@ -210,6 +306,67 @@ export class Facades {
       }
     }
     return done();
+  }
+
+  /** Columns, drainpipes: the concrete frame shows in the walls of a Dhaka house. */
+  _frame(b, w, { put, lived, roof, tone, pale, grey, any }) {
+    const y0 = b.hasShop ? b.vBase : b.vBase - 0.2, top = Math.min(b.top, roof), h = top - y0, raw = lived && (b.style === 1 || rnd(b.cx, b.cz, 23) < 0.3);
+    if (h < 2) return;
+    const every = b.mosque ? 1 : 2;
+    for (let k = 0; k <= w.bays; k++) if (k === 0 || k === w.bays || (k % every === 0 && w.bays > 3)) {
+      const s = Math.min(w.len - 0.17, Math.max(0.17, k * w.bw));
+      put(TRIM, w, s, y0 + h / 2, 0.34, h, 0.075, raw ? grey : b.mosque ? pale : tone);
+    }
+    if (b.park) for (let k = 0; k <= w.bays; k++) put(TRIM, w, Math.min(w.len - 0.19, Math.max(0.19, k * w.bw)), b.vBase + 1.3, 0.38, 2.9, 0.12, grey);
+    if (lived) for (let k = 1; k < w.bays; k += 3) if (rnd(w.ax + k, w.az, 29) < 0.7) put(PIPE, w, k * w.bw + 0.28, b.vBase, 1, top - b.vBase, 1, any(PIPES, w.ax, k, 30));
+  }
+
+  /** One bay of one flat: window with its concrete sunshade, or a balcony with iron, washing and all. */
+  _flat(b, w, bay, row, y, { put, clear, bal, O, s, width, solidFront, tone, pale, grey, any }) {
+    const q = (k) => rnd(w.ax * 1.7 + bay * 3.1, w.az + row * 5.3, k);
+    if (!bal) {
+      if (clear(w, s, width / 2 + 0.2, y + O.sill - 0.1, y + O.head + 0.3)) {
+        put(TRIM, w, s, y + O.head + 0.15, width + 0.55, 0.075, 0.52, b.style === 1 ? grey : pale);      // sunshade
+        put(TRIM, w, s, y + O.sill - 0.05, width + 0.24, 0.07, 0.13, pale);                               // sill
+      }
+      if (row + (b.hasShop ? 1 : 0) > 0 && q(17) < 0.3) {
+        const at = s + (q(18) < 0.5 ? -1 : 1) * width * 0.22;
+        if (clear(w, at, 0.45, y, y + 0.75)) put(AC, w, at, y + O.sill - 0.82, 1, 1, 1, pale);
+      }
+      return;
+    }
+    const wide = Math.min(w.bw * 0.94, 3.4), mid = (bay + 0.5) * w.bw;
+    if (!clear(w, mid, wide / 2, y - 0.2, y + 1.1)) return;
+    if (isFlush(w)) {
+      // the iron is drawn by the wall itself; a sill, and now and then a sheet hung over it to dry
+      put(TRIM, w, mid, y + LOGGIA.sill - 0.05, wide, 0.12, 0.14, pale);
+      if (q(31) < 0.28) put(WASH, w, mid, y + 1.06, (wide * 0.8) / 2.5, 0.8, 1, any(DYES, w.ax + bay, row, 32));
+      return;
+    }
+    const deep = LOGGIA.depth[0] / BALCONY_D, iron = [1, 1, 1], caged = q(33) < (solidFront ? 0.3 : 0.5);
+    put(TRIM, w, mid, y - 0.01, wide + 0.06, 0.15, LOGGIA.depth[0] + 0.02, b.style === 1 ? grey : tone);              // slab
+    if (solidFront) put(SOLID, w, mid, y + 0.06, wide, 1, deep, tone);
+    if (caged) { put(CAGE, w, mid, y + 0.06, wide, 1, deep, iron); put(VEIL, w, mid, y + 0.06, wide, 2.66, deep, iron); }
+    else if (!solidFront) { put(BARS, w, mid, y + 0.06, wide, 1, deep, iron); put(VEIL, w, mid, y + 0.06, wide, 1, deep, iron); }
+    if (q(34) < 0.42) {
+      const o = { ...w, ax: w.ax + w.nx * 0.42, az: w.az + w.nz * 0.42 };
+      put(WASH, o, mid, y + 2.3, (wide * 0.88) / 2.5, 1, 1, any(DYES, w.ax + bay, row, 35));
+    }
+  }
+
+  /** Street side of a shop storey: pillars, steps, signboards and awnings. */
+  _shopfront(b, w, { put, clear, grey, pale, soot, any }) {
+    const y = b.vBase - SHOP_H;
+    for (let k = 0; k <= w.bays; k++) put(TRIM, w, Math.min(w.len - 0.15, Math.max(0.15, k * w.bw)), y + SHOP_H / 2 - 0.1, 0.3, SHOP_H - 0.2, 0.13, pale);
+    for (let bay = 0; bay < w.bays; bay++) {
+      const s = (bay + 0.5) * w.bw, q = (k) => rnd(w.ax + bay * 2.3, w.az, k), wide = w.bw - 0.36;
+      put(TRIM, w, s, y + 0.02, wide, 0.2, 0.42, grey);                                                      // two steps up from the street
+      put(TRIM, w, s, y - 0.1, wide, 0.2, 0.78, grey);
+      const shown = clear(w, s, wide / 2, y + 2.6, y + 3.5);
+      if (shown && q(41) < 0.86) { const cell = (((rnd(w.ax, w.az, 42) * COLS * ROWS) | 0) + bay * 7) % (COLS * ROWS); put(SIGN, w, s, y + 3.06, w.bw * 0.97, 0.76, 0.16 + q(43) * 0.1, [(cell + 1) / 64, 1, 1]); }
+      else if (shown) put(TRIM, w, s, y + 2.82, wide, 0.3, 0.3, [0.3 * soot, 0.31 * soot, 0.32 * soot]);       // housing of the roller shutter
+      if (q(44) < 0.42 && clear(w, s, wide / 2, y + 2.1, y + 2.7)) put(AWNING, w, s, y + 2.64, w.bw * 0.98, 1, 0.9 + q(45) * 0.35, any(TARPS, w.ax, bay, 46));
+    }
   }
 
   _refresh() {
@@ -264,7 +421,7 @@ export class Facades {
   dispose() {
     this.disposed = true;
     for (const mesh of this.meshes) if (mesh) { this.city.group.remove(mesh); mesh.geometry.dispose(); mesh.dispose(); }
-    this.mat.dispose(); this.veil.dispose();
+    this.mat.dispose(); this.veil.dispose(); this.board?.dispose(); this.atlas?.dispose();
     this.parts.clear(); this.signs.clear();
   }
 }

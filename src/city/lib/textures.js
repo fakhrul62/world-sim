@@ -1,50 +1,73 @@
-// Texture library for the city view.
-//  - pbr(name): real photographed CC0 materials from Poly Haven (public/textures/pbr), cached.
+// Texture library for the city view. Nothing here is a picture: every texture is worked out in code.
+//  - pbr(name): surface materials (plaster, brick, asphalt, soil …) from the recipes in scans.js, cached.
 //  - smoothNoise() / whiteNoise(): small tileable noise textures for shaders.
-// Half-size files are used automatically on the low / medium quality tiers.
+// Half-size textures are used automatically on the low / medium quality tiers.
 import * as THREE from 'three/webgpu';
+import { RECIPES } from './scans.js';
 
 let tier = 'medium';
-const loader = new THREE.TextureLoader();
 const cache = new Map();
 
 export function setTextureTier(t) { tier = t; }
 
-/** Names available in public/textures/pbr (see scripts/fetch-textures.mjs). */
-export const PBR_NAMES = [
-  'asphalt_02', 'asphalt_04', 'aerial_asphalt_01', 'concrete_floor_01', 'dirty_concrete', 'brushed_concrete', 'concrete_pavers',
-  'brick_pavement_02', 'painted_plaster_wall', 'grey_plaster_02', 'damaged_plaster', 'plaster_brick_01', 'beige_wall_001',
-  'blue_plaster_weathered', 'brick_wall_001', 'concrete_block_wall', 'corrugated_iron_02', 'rusty_corrugated_iron',
-  'painted_metal_shutter', 'leafy_grass', 'sparse_grass', 'park_dirt', 'dirt_floor', 'brown_mud_02', 'mud_cracked_dry_03',
-  'bark_brown_02', 'rubble', 'concrete_debris', 'gravel_concrete', 'rusty_metal_02', 'metal_plate', 'clay_roof_tiles_02',
-  'coast_sand_01', 'forest_leaves_02', 'concrete_tile_facade',
-];
+/** Names pbr() knows. */
+export const PBR_NAMES = Object.keys(RECIPES);
 
-function load(url, srgb) {
-  let t = cache.get(url);
+// ---- the workshop: a few workers make the materials in the order they are asked for ------------
+let pool = null;
+const queue = [], waiting = new Map();
+function order(name, size) {
+  let job = waiting.get(name);
+  if (job) return job.promise;
+  job = {};
+  job.promise = new Promise((done) => { job.done = done; });
+  waiting.set(name, job);
+  queue.push({ name, size });
+  pool ??= Array.from({ length: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 2)) }, () => {
+    const w = new Worker(new URL('./scanWorker.js', import.meta.url), { type: 'module' });
+    w.onmessage = ({ data }) => { waiting.get(data.name).done(data); next(w); };
+    w.onerror = (e) => { console.error('surface material failed', e.message); next(w); };
+    w.idle = true;
+    return w;
+  });
+  for (const w of pool) if (w.idle && queue.length) next(w);
+  return job.promise;
+}
+function next(w) { const job = queue.shift(); w.idle = !job; if (job) w.postMessage(job); }
+const sizeNow = () => (tier === 'low' || tier === 'medium' ? 512 : 1024);
+
+/** The bytes of a finished material: { diff, nor, arm } as RGBA, size x size, first row at v = 0. */
+export const scanPixels = (name) => order(name, sizeNow());
+
+const byte = (v) => Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055));
+function blank(name, kind) {
+  const key = name + kind;
+  let t = cache.get(key);
   if (t) return t;
-  t = loader.load(url);
-  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  // a flat patch of the right average colour stands in until the workshop has delivered
+  const S = sizeNow(), flat = kind === 'diff' ? [...RECIPES[name].mean.map(byte), 255] : kind === 'nor' ? [128, 128, 255, 255] : [235, 225, 0, 255];
+  const px = new Uint8Array(S * S * 4);
+  new Uint32Array(px.buffer).fill(new Uint32Array(Uint8Array.from(flat).buffer)[0]);
+  t = new THREE.DataTexture(px, S, S, THREE.RGBAFormat);
+  if (kind === 'diff') t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
   t.anisotropy = tier === 'low' ? 4 : tier === 'medium' ? 8 : 16;
-  cache.set(url, t);
+  t.needsUpdate = true;
+  cache.set(key, t);
+  order(name, S).then((out) => { t.image.data = out[kind]; t.needsUpdate = true; });
   return t;
 }
 
 /**
- * A photographed material. Textures tile; scale them with the mesh UVs (1 uv unit = one tile,
- * which is roughly 2 m of real surface for these scans).
+ * A surface material. Textures tile; scale them with the mesh UVs (1 uv unit = one tile,
+ * which is roughly 2 m of real surface).
  * @returns {{ map: THREE.Texture, normalMap: THREE.Texture, armMap: THREE.Texture }}
  *   map = colour (sRGB), normalMap = OpenGL tangent-space normals, armMap = R ambient occlusion, G roughness, B metalness
  */
 export function pbr(name, { normal = true, arm = false } = {}) {
-  const s = tier === 'low' || tier === 'medium' ? '_512' : '';
-  const base = `/textures/pbr/${name}`;
-  return {
-    map: load(`${base}_diff${s}.jpg`, true),
-    normalMap: normal ? load(`${base}_nor${s}.jpg`, false) : null,
-    armMap: arm ? load(`${base}_arm${s}.jpg`, false) : null,
-  };
+  return { map: blank(name, 'diff'), normalMap: normal ? blank(name, 'nor') : null, armMap: arm ? blank(name, 'arm') : null };
 }
 
 let _smooth = null, _white = null;

@@ -1,7 +1,7 @@
 // The ground of a city patch: satellite photo download + the terrain mesh that wears it.
 //
 // From high up the ground is the photo. Lower down the photo keeps its local colour and gets real surface detail
-// chosen by a material class map. At street level the photo is gone: scanned paving, grass and soil take over
+// chosen by a material class map. At street level the photo is gone: procedural paving, grass and soil take over
 // (uStreet), because a photo taken from above only shows smeared roofs, cars and shadows from there.
 //
 // API for other modules (city.groundSys):
@@ -25,7 +25,7 @@ import {
 import { DEG, lonToTile, latToTile, clamp } from '../core/geo.js';
 import { DEM_N } from './city.js';
 import { weatherSurface } from './lib/surface.js';
-import { pbr, smoothNoise } from './lib/textures.js';
+import { pbr, scanPixels, smoothNoise } from './lib/textures.js';
 
 const IMG_URL = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
 const mppAt = (lat, z) => (156543.03392 * Math.cos(lat * DEG)) / 2 ** z;   // metres per tile pixel
@@ -128,7 +128,7 @@ async function paintImagery(g, z, left, top, span, W, { signal = null, alive = (
 }
 
 // ---- detail textures (shared by every city of the session) --------------------------------------
-// Two small packs built once from the photographed materials, so one lookup serves every ground class:
+// Two small packs built once from the surface materials, so one lookup serves every ground class:
 //   detail  R paved, G vegetation, B bare soil = brightness of the material relative to its own mean
 //           (128 = same as the mean), A = smooth noise that decides where puddles form
 //   normal  RG = paved surface tilt (x, z), BA = soil tilt (x, z), 128 = flat
@@ -214,7 +214,7 @@ let _packs = null;
 function detailPacks(tier) {
   if (_packs) return _packs;
   const big = tier === 'high' || tier === 'ultra';
-  const S = big ? 1024 : 512, sfx = big ? '' : '_512';
+  const S = big ? 1024 : 512;
   const dd = new Uint8Array(S * S * 4).fill(128), nd = new Uint8Array(S * S * 4).fill(128);
   hollowNoise(dd, S);
   const make = (data) => {
@@ -228,16 +228,8 @@ function detailPacks(tier) {
   };
   const detail = make(dd), normal = make(nd);
 
-  // the packs start neutral (flat ground) and fill in when the material photos have arrived
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = S;
-  const cg = cv.getContext('2d', { willReadFrequently: true });
-  const pixels = (name, kind) => new Promise((res) => {
-    const img = new Image();
-    img.onload = () => { try { cg.drawImage(img, 0, 0, S, S); res(cg.getImageData(0, 0, S, S).data); } catch { res(null); } };
-    img.onerror = () => res(null);
-    img.src = `/textures/pbr/${name}_${kind}${sfx}.jpg`;
-  });
+  // the packs start neutral (flat ground) and fill in when the materials have been worked out
+  const pixels = (name, kind) => scanPixels(name).then((m) => m[kind]);
   const ready = Promise.all([
     pixels('dirty_concrete', 'diff'), pixels('concrete_floor_01', 'diff'),      // paved: stains + aggregate
     pixels('leafy_grass', 'diff'), pixels('sparse_grass', 'diff'),              // vegetation: leaves + tufts
@@ -271,7 +263,7 @@ export class Ground {
     this.patchTex = null;
     this.uPatch = uniform(new THREE.Vector3(0, 0, 600));   // centre x, centre z, size (m) of the sharp patch
     this.uPatchOn = uniform(0);
-    this.uStreet = uniform(0);         // 1 = camera at street level (scanned materials) .. 0 = high up (photo)
+    this.uStreet = uniform(0);         // 1 = camera at street level (surface materials) .. 0 = high up (photo)
     this._patch = null; this._job = null; this._fail = null;
     this._tick = 0; this._lastStart = -1e9; this._fx = 1e9; this._fz = 1e9;
   }
@@ -625,9 +617,9 @@ export class Ground {
     return mat;
   }
 
-  /** Colour of the scanned street-level materials: paving, grass, bare soil, and plain water where the map has some. */
+  /** Colour of the street-level materials: paving, grass, bare soil, and plain water where the map has some. */
   _streetAlbedo(xz, wts, fray, water, low) {
-    const colour = [vec3(0.34, 0.325, 0.3), vec3(0.105, 0.155, 0.045), vec3(0.27, 0.2, 0.125)];       // means, linear
+    const colour = [vec3(0.34, 0.325, 0.3), this.city.dhaka ? vec3(0.115, 0.13, 0.055) : vec3(0.105, 0.155, 0.045), vec3(0.27, 0.2, 0.125)];       // means, linear
     let c = colour[0].mul(wts.x).add(colour[1].mul(wts.y)).add(colour[2].mul(wts.z));
     if (!low) {
       // scan / its own mean x the colour above, so the three sit together whatever light they were taken in
